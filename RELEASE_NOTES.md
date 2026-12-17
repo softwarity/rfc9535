@@ -2,6 +2,10 @@
 
 ## NEXT RELEASE
 
+---
+
+## 0.1.1
+
 ### Security
 
 A security audit found that the step budget did not bound all the work of
