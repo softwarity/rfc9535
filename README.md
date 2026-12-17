@@ -216,6 +216,12 @@ same 100 KB message, reading the text once per selector against parsing it
 once: 1 selector 49 µs / 338 µs, 4 selectors 239 µs / 340 µs, 8 selectors
 502 µs / 494 µs, 16 selectors 931 µs / 552 µs.
 
+Strings skipped are scanned with SIMD (`memchr`), at several bytes per
+cycle. On 64 KB bodies made of strings, after a small header: one long
+string, `$[?@.type == 'order']` **1.2 µs** / 5.8 µs, and
+`$..[?@ == 'none']`, which reads the string, **5.0 µs** / 5.6 µs; 6,000
+short strings, **20 µs** / 131 µs and 240 µs / **207 µs**.
+
 **Which to use:**
 
 - **One selector, or a few (up to about six), on a text not parsed
@@ -285,7 +291,9 @@ a selector should treat it as no match, and log it.
 ## Dependencies
 
 `serde_json` and `regex` (without `aho-corasick`: only the `std`,
-`unicode-gencat` and `perf-*` features but `perf-literal`), nothing else.
+`unicode-gencat` and `perf-*` features but `perf-literal`), and, with the
+`raw` feature, `memchr`, which `serde_json` already depends on; nothing
+else.
 
 ## Minimum supported Rust version
 

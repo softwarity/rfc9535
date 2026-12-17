@@ -23,6 +23,12 @@ use crate::num::Num;
 /// Bytes scanned per step.
 const BYTES_PER_STEP: usize = 64;
 
+/// Bytes of a string looked at one by one before a SIMD scan of the rest.
+const SHORT: usize = 16;
+
+/// Bytes of a string checked at a time for control characters.
+const BLOCK: usize = 64;
+
 /// JSON text.
 pub(crate) struct RawDoc<'d> {
     text: &'d [u8],
@@ -81,17 +87,30 @@ impl<'d> RawDoc<'d> {
 
     /// The closing quote of the string opening at `at`, and whether the
     /// string holds an escape.
+    #[inline]
     fn string_end(&self, at: usize) -> Result<(usize, bool), Error> {
+        let text = self.text;
         let mut i = at + 1;
         let mut escaped = false;
-        loop {
-            match self.text.get(i) {
-                Some(b'"') => break,
-                Some(b'\\') => {
-                    escaped = true;
-                    i += 2;
+        // The bytes between quotes and backslashes are skipped, not read.
+        // Most strings are short, and escapes come close together: up to
+        // SHORT bytes after the start or an escape are looked at one by one,
+        // the rest searched by `memchr2`, with SIMD.
+        'string: loop {
+            for _ in 0..SHORT {
+                match text.get(i) {
+                    Some(b'"') => break 'string,
+                    Some(b'\\') => {
+                        escaped = true;
+                        i += 2;
+                        continue 'string;
+                    }
+                    Some(_) => i += 1,
+                    None => return Err(self.invalid(at)),
                 }
-                Some(_) => i += 1,
+            }
+            match quote_or_backslash(text, i) {
+                Some(p) => i = p,
                 None => return Err(self.invalid(at)),
             }
         }
@@ -160,7 +179,7 @@ impl<'d> RawDoc<'d> {
     fn text_of(&self, start: usize, end: usize, escaped: bool) -> Result<Cow<'d, str>, Error> {
         let bytes = &self.text[start..end];
         if !escaped {
-            if let Some(i) = bytes.iter().position(|&b| b < 0x20) {
+            if let Some(i) = control(bytes) {
                 return Err(self.invalid(start + i));
             }
             return std::str::from_utf8(bytes)
@@ -171,12 +190,9 @@ impl<'d> RawDoc<'d> {
         let mut i = start;
         while i < end {
             // A run of plain bytes, then an escape.
-            let run = self.text[i..end]
-                .iter()
-                .position(|&b| b == b'\\')
-                .map_or(end, |p| i + p);
+            let run = memchr::memchr(b'\\', &self.text[i..end]).map_or(end, |p| i + p);
             let plain = &self.text[i..run];
-            if let Some(p) = plain.iter().position(|&b| b < 0x20) {
+            if let Some(p) = control(plain) {
                 return Err(self.invalid(i + p));
             }
             out.push_str(
@@ -491,6 +507,28 @@ impl<'r, 'd> Doc<'d> for &'r RawDoc<'d> {
         self.scanned.set(bytes % BYTES_PER_STEP);
         u64::try_from(bytes / BYTES_PER_STEP).unwrap_or(u64::MAX)
     }
+}
+
+/// The first quote or backslash at or after `from`, searched with SIMD.
+/// Kept out of line, so that the byte loop calling it stays small.
+#[inline(never)]
+fn quote_or_backslash(text: &[u8], from: usize) -> Option<usize> {
+    let rest = text.get(from..)?;
+    memchr::memchr2(b'"', b'\\', rest).map(|p| from + p)
+}
+
+/// The first control character (below 0x20) of `bytes`, which a JSON
+/// string may not hold unescaped.
+fn control(bytes: &[u8]) -> Option<usize> {
+    // Blocks of bytes checked without branching, then from the block with
+    // one, byte by byte.
+    let (blocks, _) = bytes.as_chunks::<BLOCK>();
+    let at = blocks
+        .iter()
+        .take_while(|block| block.iter().fold(0, |any, &b| any | u8::from(b < 0x20)) == 0)
+        .count()
+        * BLOCK;
+    bytes[at..].iter().position(|&b| b < 0x20).map(|p| at + p)
 }
 
 /// Whether `token` is a number as JSON writes it.

@@ -27,11 +27,14 @@ regex = { version = "1.13.2", default-features = false, features = [
     "perf-backtrack",
     "perf-inline",
 ] }
+# The raw feature's scans of string bytes (SIMD). Already a dependency of
+# serde_json: no crate is added.
+memchr = { version = "2.8.4", optional = true }
 
 [features]
 # Evaluation straight on JSON text, without building a serde_json::Value:
 # JsonPath::matches_slice.
-raw = []
+raw = ["dep:memchr"]
 
 [package.metadata.docs.rs]
 all-features = true

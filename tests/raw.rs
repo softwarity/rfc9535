@@ -68,6 +68,69 @@ fn reads_names_numbers_and_strings_as_serde_json() {
 }
 
 #[test]
+fn reads_long_and_escaped_strings_as_serde_json() {
+    // Escapes, as JSON writes them, and what they stand for; runs of
+    // backslashes; characters of several bytes.
+    let pieces = [
+        "",
+        r#"\""#,
+        r"\\",
+        r"\\\\",
+        r#"\\\""#,
+        r#"\\\\\"\\"#,
+        r"\/\b\f\n\r\t",
+        r"\u00e9",
+        r"\u0022",
+        r"\u005c",
+        r"\ud83d\ude00",
+        "é",
+        "😀",
+    ];
+    let lengths = (0..=70).chain([95, 96, 97, 127, 128, 129, 1000, 70_000]);
+    for n in lengths {
+        let plain = "abcdefghij".repeat(n / 10 + 1)[..n].to_owned();
+        for piece in pieces {
+            // The piece at the start, in the middle and at the end, so that
+            // quotes and backslashes fall on every offset around 16, 32 and
+            // 64 bytes.
+            for s in [
+                format!("{piece}{plain}"),
+                format!("{plain}{piece}"),
+                format!("{}{piece}{}", &plain[..n / 2], &plain[n / 2..]),
+                format!("{plain}{piece}{piece}{plain}"),
+            ] {
+                let text = format!(r#"{{"a": "{s}", "b": ["{s}", 1], "c": "{s}x", "d": 2}}"#);
+                let value: Value = serde_json::from_str(&text).unwrap();
+                let chars = value["a"].as_str().unwrap().chars().count();
+                // Skipped, read, compared and measured.
+                assert!(same("$.d", &text));
+                assert!(same("$.b[?@ == 1]", &text));
+                assert!(same("$[?@ == $.a]", &text));
+                assert!(!same("$[?@.x == $.c]", &text));
+                assert!(same(&format!("$[?length(@) == {chars}]"), &text));
+                assert!(same(&format!("$.b[?length(@) == {chars}]"), &text));
+                assert!(!same("$..[?@ == 'none']", &text));
+            }
+        }
+    }
+    // A string cut short, after a backslash or not, is refused when read,
+    // and when skipped.
+    for n in [0, 15, 16, 17, 31, 32, 33, 63, 64, 65, 200] {
+        let plain = "x".repeat(n);
+        for end in ["", "\\", "\\\\", "\\\"", "é"] {
+            let text = format!(r#"{{"a": "{plain}{end}"#);
+            for q in ["$.a", "$.b"] {
+                let path = JsonPath::compile(q).unwrap();
+                assert!(
+                    path.matches_slice(text.as_bytes()).is_err(),
+                    "{q} on {text}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn reads_only_what_it_needs() {
     let path = JsonPath::compile("$.header.type").unwrap();
     // The values skipped are not checked, but for their brackets and

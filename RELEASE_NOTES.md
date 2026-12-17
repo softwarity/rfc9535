@@ -2,6 +2,19 @@
 
 ## NEXT RELEASE
 
+### Performance
+
+- `matches_slice` skips strings much faster: past their first 16 bytes,
+  the next quote or backslash is found with `memchr2`, with SIMD, and the
+  control characters of a string read are checked 64 bytes at a time. On a
+  64 KB body that is one long string, a query that skips it takes 1.2 µs
+  instead of 15.2 µs (parse then `matches`: 5.8 µs), and a query that reads
+  it 5.0 µs instead of 62 µs (5.6 µs). Bodies of short strings and of
+  structured values take the same time as before. The results and the step
+  count, a step per 64 bytes scanned, are unchanged.
+- The `raw` feature depends on `memchr`, which `serde_json` already
+  depends on: no crate is added.
+
 ---
 
 ## 0.1.1
