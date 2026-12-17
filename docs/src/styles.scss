@@ -176,3 +176,34 @@ table {
 .skip-link:focus {
   left: 8px;
 }
+
+td.num, th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The fastest of a row of measurements, as on the other Softwarity sites. */
+td.best {
+  color: #3fb950;
+  font-weight: 600;
+}
+
+/* Feature marks of the comparison: yes, partly, no. */
+td.mark {
+  text-align: center;
+  white-space: nowrap;
+
+  &.yes {
+    color: #3fb950;
+    font-weight: 600;
+  }
+
+  &.part {
+    color: #d29922;
+  }
+
+  &.no {
+    color: #8b949e;
+  }
+}

@@ -1,5 +1,6 @@
 import { Component } from '@angular/core';
 import { CodeComponent } from '../code/code.component';
+import { fastest } from '../best';
 
 type Row = readonly string[];
 
@@ -46,16 +47,25 @@ type Row = readonly string[];
     <h3>Measured</h3>
     <p>
       Parse then <code>matches</code>, against <code>matches_slice</code>, on messages made of a header and
-      a list of items. Criterion medians on an Apple M5 Max; the faster of each pair in bold.
+      a list of items. Criterion medians on an Apple M5 Max; the faster of each pair in green.
     </p>
     <table>
-      <thead><tr><th>Query</th><th>1 KB</th><th>10 KB</th><th>100 KB</th><th>1 MB</th></tr></thead>
+      <thead>
+        <tr><th rowspan="2">Query</th><th colspan="2">1 KB</th><th colspan="2">10 KB</th><th colspan="2">100 KB</th><th colspan="2">1 MB</th></tr>
+        <tr>
+          @for (s of sizes; track $index) {
+            <th class="num">matches_slice</th><th class="num">parse + matches</th>
+          }
+        </tr>
+      </thead>
       <tbody>
-        @for (r of measures; track r[0]) {
+        @for (r of measures; track r.query) {
           <tr>
-            <td><code>{{ r[0] }}</code></td>
-            @for (cell of r.slice(1); track $index) {
-              <td [innerHTML]="cell"></td>
+            <td><code>{{ r.query }}</code></td>
+            @for (pair of r.pairs; track $index) {
+              @for (t of pair; track $index; let i = $index) {
+                <td class="num" [class.best]="fastest(pair)[i]">{{ t }}</td>
+              }
             }
           </tr>
         }
@@ -66,10 +76,15 @@ type Row = readonly string[];
       it once.
     </p>
     <table>
-      <thead><tr><th>Selectors</th><th>matches_slice</th><th>parse + matches</th></tr></thead>
+      <thead><tr><th class="num">Selectors</th><th class="num">matches_slice</th><th class="num">parse + matches</th></tr></thead>
       <tbody>
         @for (r of selectors; track r[0]) {
-          <tr><td>{{ r[0] }}</td><td [innerHTML]="r[1]"></td><td [innerHTML]="r[2]"></td></tr>
+          <tr>
+            <td class="num">{{ r[0] }}</td>
+            @for (t of r.slice(1); track $index; let i = $index) {
+              <td class="num" [class.best]="fastest(r.slice(1))[i]">{{ t }}</td>
+            }
+          </tr>
         }
       </tbody>
     </table>
@@ -122,17 +137,31 @@ for selector in &selectors {
     ['The selected values or their paths', 'query, query_located', 'on a parsed value'],
   ];
 
-  protected readonly measures: Row[] = [
-    ["$[?@.type == 'order']", '<strong>0.75 µs</strong> / 4.0 µs', '<strong>5.1 µs</strong> / 34 µs', '<strong>49 µs</strong> / 350 µs', '<strong>0.50 ms</strong> / 3.5 ms'],
-    ['$.items[?@.qty > 1000]', '<strong>2.5 µs</strong> / 4.1 µs', '<strong>22 µs</strong> / 36 µs', '<strong>215 µs</strong> / 372 µs', '<strong>2.2 ms</strong> / 3.7 ms'],
-    ["$..[?@.sku == 'none']", '10.4 µs / <strong>5.5 µs</strong>', '89 µs / <strong>46 µs</strong>', '0.85 ms / <strong>0.47 ms</strong>', '8.6 ms / <strong>4.7 ms</strong>'],
+  protected readonly fastest = fastest;
+
+  protected readonly sizes = ['1 KB', '10 KB', '100 KB', '1 MB'];
+
+  /** matches_slice, then parse + matches, by size. */
+  protected readonly measures: { query: string; pairs: Row[] }[] = [
+    {
+      query: "$[?@.type == 'order']",
+      pairs: [['0.75 µs', '4.0 µs'], ['5.1 µs', '34 µs'], ['49 µs', '350 µs'], ['0.50 ms', '3.5 ms']],
+    },
+    {
+      query: '$.items[?@.qty > 1000]',
+      pairs: [['2.5 µs', '4.1 µs'], ['22 µs', '36 µs'], ['215 µs', '372 µs'], ['2.2 ms', '3.7 ms']],
+    },
+    {
+      query: "$..[?@.sku == 'none']",
+      pairs: [['10.4 µs', '5.5 µs'], ['89 µs', '46 µs'], ['0.85 ms', '0.47 ms'], ['8.6 ms', '4.7 ms']],
+    },
   ];
 
   protected readonly selectors: Row[] = [
-    ['1', '<strong>49 µs</strong>', '338 µs'],
-    ['2', '<strong>98 µs</strong>', '339 µs'],
-    ['4', '<strong>239 µs</strong>', '340 µs'],
-    ['8', '502 µs', '<strong>494 µs</strong>'],
-    ['16', '931 µs', '<strong>552 µs</strong>'],
+    ['1', '49 µs', '338 µs'],
+    ['2', '98 µs', '339 µs'],
+    ['4', '239 µs', '340 µs'],
+    ['8', '502 µs', '494 µs'],
+    ['16', '931 µs', '552 µs'],
   ];
 }

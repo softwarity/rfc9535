@@ -31,5 +31,6 @@ export class AppComponent {
     { path: '/safety', label: 'Untrusted input', icon: 'shield' },
     { path: '/conformance', label: 'Conformance', icon: 'fact_check' },
     { path: '/performance', label: 'Performance', icon: 'speed' },
+    { path: '/comparison', label: 'Comparison', icon: 'compare_arrows' },
   ];
 }

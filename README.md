@@ -156,6 +156,29 @@ Regular expressions written in the query are compiled with it, once;
 `serde_json::Value` takes 417 µs, more than any of these queries: hence the
 second mode below.
 
+### Hostile input and memory
+
+Measured by `cargo run --release -p rfc9535-compare --bin comparison`, on a
+thread with a 2 MiB stack, each crate with its defaults, each case in a
+process of its own stopped after 20 s:
+
+| Case | rfc9535 | serde_json_path | jsonpath-rust |
+|---|---|---|---|
+| `$[?$..a]` on 20,000 elements (quadratic) | **2 ms: step limit** | 2.3 s | still running after 20 s |
+| a 64 KB query of 2,000 distinct `match()` patterns | **34 ms: refused** | 5.6 s | 5.2 s |
+| `search()` with `[ab]*a[ab]{20}c` on 20 strings of 1 MB | **0.1 ms: step limit** | 2.5 s | 2.3 s |
+| a query of 20,000 nested parentheses | **refused** | stack overflow | **refused** |
+| `$..a` on a document 100,000 arrays deep | **depth limit** | stack overflow | stack overflow |
+
+Memory, counted by a global allocator, for one evaluation on the medium
+document: with `search()` and `length()`, rfc9535 allocates 96 KB in 21
+allocations, serde_json_path 22.5 MB in 192,015 and jsonpath-rust 6.1 MB in
+75,954; on the selector case, `matches_slice` allocates 1.1 KB where parsing
+then matching allocates 739 KB. A compiled query of rfc9535 keeps a little
+more (0.7 to 4.8 KB here), since it holds its regular expressions compiled.
+The full comparison, features included, is on the
+[documentation site](https://softwarity.github.io/rfc9535/#/comparison).
+
 ## Two modes: a parsed value, or the JSON text
 
 `matches` evaluates a query on a `serde_json::Value`. With the `raw`

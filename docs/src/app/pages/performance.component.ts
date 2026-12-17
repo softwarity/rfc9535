@@ -1,5 +1,6 @@
 import { Component } from '@angular/core';
 import { RouterLink } from '@angular/router';
+import { fastest } from '../best';
 
 type Row = readonly string[];
 
@@ -14,16 +15,21 @@ type Row = readonly string[];
       (<code>cargo bench -p rfc9535-compare</code>), medians on an Apple M5 Max with Rust 1.100. Queries
       are compiled once before an evaluation is measured, and the three crates select the same nodes.
       The small document is RFC 9535's bookstore (600 bytes); the medium one is the same store with 1000
-      books (150 KB). The fastest of each row is in bold.
+      books (150 KB). The fastest of each row is in green, with any within 5&nbsp;% of it.
     </p>
 
     @for (b of benches; track b.title) {
       <h3>{{ b.title }}</h3>
       <table>
-        <thead><tr><th>Query</th><th>rfc9535</th><th>serde_json_path 0.7.2</th><th>jsonpath-rust 1.0.13</th></tr></thead>
+        <thead><tr><th>Query</th><th class="num">rfc9535</th><th class="num">serde_json_path 0.7.2</th><th class="num">jsonpath-rust 1.0.13</th></tr></thead>
         <tbody>
           @for (r of b.rows; track r[0]) {
-            <tr><td><code>{{ r[0] }}</code></td><td><strong>{{ r[1] }}</strong></td><td>{{ r[2] }}</td><td>{{ r[3] }}</td></tr>
+            <tr>
+              <td><code>{{ r[0] }}</code></td>
+              @for (t of r.slice(1); track $index; let i = $index) {
+                <td class="num" [class.best]="best(r)[i]">{{ t }}</td>
+              }
+            </tr>
           }
         </tbody>
       </table>
@@ -47,6 +53,10 @@ type Row = readonly string[];
   `,
 })
 export class PerformanceComponent {
+  protected best(r: Row): boolean[] {
+    return fastest(r.slice(1));
+  }
+
   private static readonly filter = "$.store.book[?@.price < 10 && @.category == 'fiction'].title";
   private static readonly functions = "$.store.book[?search(@.author, 'Tolk') || length(@.title) > 20].price";
 

@@ -38,6 +38,11 @@ export const routes: Routes = [
     loadComponent: () => import('./pages/conformance.component').then((m) => m.ConformanceComponent),
   },
   {
+    path: 'comparison',
+    title: 'Comparison - rfc9535',
+    loadComponent: () => import('./pages/comparison.component').then((m) => m.ComparisonComponent),
+  },
+  {
     path: 'performance',
     title: 'Performance - rfc9535',
     loadComponent: () => import('./pages/performance.component').then((m) => m.PerformanceComponent),
