@@ -79,6 +79,16 @@ fn check(q: &JsonPath, t: &Value) -> Result<(), String> {
     if q.matches(doc).map_err(|e| e.to_string())? == located.is_empty() {
         return Err("matches() disagrees with query()".to_owned());
     }
+    // The same answer on the JSON text, compact and indented.
+    #[cfg(feature = "raw")]
+    for text in [
+        serde_json::to_vec(doc).unwrap(),
+        serde_json::to_vec_pretty(doc).unwrap(),
+    ] {
+        if q.matches_slice(&text).map_err(|e| e.to_string())? == located.is_empty() {
+            return Err("matches_slice() disagrees with query()".to_owned());
+        }
+    }
     match (t.get("result"), t.get("results")) {
         (Some(r), _) => {
             if &values != r {

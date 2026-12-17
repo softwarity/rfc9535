@@ -40,6 +40,7 @@ export class ApiComponent {
         ['query(&Value) -> Result<Vec<&Value>, Error>', 'the nodelist: the values, in order, duplicates included'],
         ['query_located(&Value) -> Result<Vec<LocatedNode>, Error>', 'the nodelist with the normalized path of each node'],
         ['matches(&Value) -> Result<bool, Error>', 'true if the nodelist is not empty; stops at the first node'],
+        ['matches_slice(&[u8]) -> Result<bool, Error>', 'the same on JSON text, without parsing it (raw feature; see Two modes)'],
         ['with_limits(Limits) -> JsonPath', 'the same compiled query, evaluated with other limits'],
         ['limits(), source(), is_singular()', 'its limits, its text, whether it is a singular query'],
         ['FromStr, Display, Debug, Clone, Eq', 'parse with "…".parse(), display the query as written'],
@@ -63,6 +64,7 @@ export class ApiComponent {
         ['ErrorKind::Type', 'not well-typed (§2.4.3)'],
         ['ErrorKind::TooLong, TooDeep, TooManyRegexes', 'the query exceeds its length, nesting or regular expression limit'],
         ['ErrorKind::LimitExceeded, DocumentTooDeep', 'an evaluation exceeds its step budget or depth limit'],
+        ['ErrorKind::InvalidJson', 'the part of a JSON text matches_slice reads is not JSON'],
       ],
     },
     {

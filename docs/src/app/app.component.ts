@@ -27,6 +27,7 @@ export class AppComponent {
     { path: '/quick-start', label: 'Quick start', icon: 'rocket_launch' },
     { path: '/jsonpath', label: 'JSONPath', icon: 'account_tree' },
     { path: '/api', label: 'API', icon: 'code' },
+    { path: '/modes', label: 'Two modes', icon: 'alt_route' },
     { path: '/safety', label: 'Untrusted input', icon: 'shield' },
     { path: '/conformance', label: 'Conformance', icon: 'fact_check' },
     { path: '/performance', label: 'Performance', icon: 'speed' },

@@ -23,12 +23,22 @@ fuzz_target!(|data: &[u8]| {
     let Ok(path) = JsonPath::compile_with(query, limits) else {
         return;
     };
+    // On any text, valid or not: no panic.
+    let raw = path.matches_slice(json.as_bytes());
     let Ok(doc) = serde_json::from_str::<Value>(json) else {
         return;
     };
     let values = path.query(&doc);
     let located = path.query_located(&doc);
     let matches = path.matches(&doc);
+    // On valid JSON, the text gives the value's answer, unless reading the
+    // text needs more steps.
+    match (&raw, &path.matches(&doc)) {
+        (Ok(r), Ok(m)) => assert_eq!(r, m, "matches_slice and matches disagree"),
+        (Err(e), _) if e.kind() == rfc9535::ErrorKind::LimitExceeded => {}
+        (Err(e), Err(f)) if e.kind() == f.kind() => {}
+        (r, m) => panic!("matches_slice {r:?}, matches {m:?}"),
+    }
     // The three agree.
     if let (Ok(values), Ok(located)) = (&values, &located) {
         assert_eq!(values.len(), located.len());

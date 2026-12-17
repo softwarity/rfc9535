@@ -1,9 +1,11 @@
 import { Component } from '@angular/core';
+import { RouterLink } from '@angular/router';
 
 type Row = readonly string[];
 
 @Component({
   selector: 'app-performance',
+  imports: [RouterLink],
   template: `
     <h2>Performance</h2>
 
@@ -29,10 +31,10 @@ type Row = readonly string[];
 
     <div class="callout">
       <strong>For a broker, the cost per message is parsing.</strong> Parsing the medium document into a
-      <code>serde_json::Value</code> takes 375&nbsp;µs; deciding whether a filter matches it, 0.16&nbsp;µs.
-      Parse each message once and evaluate every selector on the same <code>Value</code>. Only
-      validating the text takes 112&nbsp;µs: evaluating straight on the bytes could save at most the
-      difference, and is not implemented.
+      <code>serde_json::Value</code> takes 417&nbsp;µs; deciding whether a filter matches it, 0.16&nbsp;µs.
+      With one selector or a few, <code>matches_slice</code> evaluates straight on the bytes and saves
+      most of the parse; with many, parse once and evaluate every selector on the same
+      <code>Value</code>: see <a routerLink="/modes">Two modes</a>.
     </div>
 
     <h3>What makes it fast</h3>
@@ -52,36 +54,36 @@ export class PerformanceComponent {
     {
       title: 'Compile',
       rows: [
-        ['$.store.book[2].title', '141 ns', '586 ns', '2.55 µs'],
-        ['$.store.book[*].author', '133 ns', '457 ns', '2.03 µs'],
-        ['$..price', '67 ns', '183 ns', '882 ns'],
-        [PerformanceComponent.filter, '395 ns', '2.16 µs', '7.19 µs'],
-        [PerformanceComponent.functions, '1.81 µs', '4.12 µs', '8.11 µs'],
+        ['$.store.book[2].title', '138 ns', '630 ns', '2.6 µs'],
+        ['$.store.book[*].author', '146 ns', '508 ns', '2.8 µs'],
+        ['$..price', '66 ns', '207 ns', '939 ns'],
+        [PerformanceComponent.filter, '425 ns', '2.2 µs', '6.5 µs'],
+        [PerformanceComponent.functions, '1.8 µs', '4.6 µs', '8.3 µs'],
       ],
     },
     {
       title: 'Evaluate, small document',
       rows: [
-        ['$.store.book[2].title', '52 ns', '147 ns', '614 ns'],
-        ['$.store.book[*].author', '188 ns', '454 ns', '1.15 µs'],
-        ['$..price', '270 ns', '402 ns', '3.88 µs'],
-        [PerformanceComponent.filter, '277 ns', '316 ns', '1.27 µs'],
-        [PerformanceComponent.functions, '403 ns', '44.8 µs', '16.2 µs'],
+        ['$.store.book[2].title', '43 ns', '161 ns', '296 ns'],
+        ['$.store.book[*].author', '124 ns', '203 ns', '772 ns'],
+        ['$..price', '269 ns', '356 ns', '3.9 µs'],
+        [PerformanceComponent.filter, '257 ns', '316 ns', '1.1 µs'],
+        [PerformanceComponent.functions, '354 ns', '29.7 µs', '5.7 µs'],
       ],
     },
     {
       title: 'Evaluate, medium document',
       rows: [
-        ['$.store.book[2].title', '91 ns', '992 ns', '1.37 µs'],
-        ['$.store.book[*].author', '59.5 µs', '94.7 µs', '657 µs'],
-        ['$..price', '95.7 µs', '214 µs', '1.22 ms'],
-        [PerformanceComponent.filter, '43.2 µs', '51.0 µs', '195 µs'],
-        [PerformanceComponent.functions, '62.7 µs', '9.20 ms', '2.14 ms'],
+        ['$.store.book[2].title', '46 ns', '168 ns', '322 ns'],
+        ['$.store.book[*].author', '11.9 µs', '17.8 µs', '139 µs'],
+        ['$..price', '31.1 µs', '48.0 µs', '817 µs'],
+        [PerformanceComponent.filter, '29.7 µs', '34.8 µs', '179 µs'],
+        [PerformanceComponent.functions, '72.8 µs', '7.53 ms', '1.86 ms'],
       ],
     },
     {
       title: 'Does the filter select anything? (medium document)',
-      rows: [["$.store.book[?@.price < 10 && @.category == 'fiction']", '162 ns', '32.6 µs', '195 µs']],
+      rows: [["$.store.book[?@.price < 10 && @.category == 'fiction']", '163 ns', '28.2 µs', '144 µs']],
     },
   ];
 }

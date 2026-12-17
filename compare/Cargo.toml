@@ -7,7 +7,7 @@ description = "Differential tests and benchmarks of rfc9535 against other JSONPa
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-rfc9535 = { path = ".." }
+rfc9535 = { path = "..", features = ["raw"] }
 serde_json = "1.0.157"
 serde_json_path = "0.7.2"
 jsonpath-rust = "1.0.13"
@@ -19,4 +19,8 @@ criterion = { version = "0.8.2", default-features = false, features = ["cargo_be
 
 [[bench]]
 name = "jsonpath"
+harness = false
+
+[[bench]]
+name = "modes"
 harness = false

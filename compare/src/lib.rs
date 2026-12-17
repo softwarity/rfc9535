@@ -457,6 +457,9 @@ pub struct Report {
     pub both_against: Vec<String>,
     /// Queries on which `rfc9535` panicked: none, ever.
     pub panics: Vec<String>,
+    /// Cases where `matches_slice` on the document's text disagrees with
+    /// `matches` on the document: none, ever.
+    pub raw_disagreements: Vec<(String, String)>,
 }
 
 /// Generates `cases` queries and documents from `seed`, runs them with the
@@ -476,7 +479,12 @@ pub fn differential(cases: usize, seed: u64) -> Report {
                 report.panics.push(query);
                 continue;
             }
-            Outcome::Nodes(_) => report.valid += 1,
+            Outcome::Nodes(_) => {
+                report.valid += 1;
+                if let Some(text) = raw_disagreement(&query, &document) {
+                    report.raw_disagreements.push((query.clone(), text));
+                }
+            }
             _ => {}
         }
         let all: Vec<(Engine, Outcome)> = [Engine::SerdeJsonPath, Engine::JsonpathRust]
@@ -518,4 +526,23 @@ pub fn differential(cases: usize, seed: u64) -> Report {
         }
     }
     report
+}
+
+/// The text of `doc`, compact or indented, on which `matches_slice`
+/// disagrees with `matches` on `doc`, if any.
+fn raw_disagreement(query: &str, doc: &Value) -> Option<String> {
+    let path = rfc9535::JsonPath::compile(query).ok()?;
+    let parsed = path.matches(doc).ok()?;
+    for text in [
+        serde_json::to_string(doc).ok()?,
+        serde_json::to_string_pretty(doc).ok()?,
+    ] {
+        match path.matches_slice(text.as_bytes()) {
+            Ok(raw) if raw == parsed => {}
+            // More steps reading text: not a disagreement on the answer.
+            Err(e) if e.kind() == rfc9535::ErrorKind::LimitExceeded => {}
+            _ => return Some(text),
+        }
+    }
+    None
 }

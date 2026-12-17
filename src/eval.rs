@@ -1,5 +1,5 @@
-//! Evaluation of a compiled query on a `serde_json::Value` (RFC 9535 §2.3,
-//! §2.4, §2.5).
+//! Evaluation of a compiled query on a document (RFC 9535 §2.3, §2.4,
+//! §2.5), whichever way the document is read ([`Doc`]).
 //!
 //! Nodelists are built segment by segment, breadth first: the recursion
 //! follows only the nesting of filters, parentheses and function calls,
@@ -11,12 +11,13 @@
 //! time: see [`Limits`] for what a step is. The costs are paid before the
 //! work, so that no evaluation runs far beyond its budget.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use regex::Regex;
-use serde_json::{Map, Value};
 
 use crate::ast::{Call, CmpOp, Func, Literal, Logical, Operand, Pattern, Query, Selector};
+use crate::doc::{Doc, Kind, Link};
 use crate::error::Error;
 use crate::iregexp;
 use crate::limits::Limits;
@@ -35,142 +36,52 @@ const NAME_BYTES_PER_STEP: usize = 8;
 /// The path of a node whose path is not kept.
 const NO_PATH: usize = usize::MAX;
 
-/// A node of the document: its value, its depth (the root at 0) and, when
-/// paths are kept, the index of its last link in [`Eval::links`].
+/// A node of the document: the document's node, its depth (the root at 0)
+/// and, when paths are kept, the index of its last link in
+/// [`Eval::links`].
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Node<'v> {
-    pub value: &'v Value,
+pub(crate) struct Node<N> {
+    pub value: N,
     depth: usize,
     path: usize,
 }
 
-/// A link of a path: how a node is reached from its parent.
-#[derive(Debug, Clone, Copy)]
-enum Link<'v> {
-    Name(&'v str),
-    Index(usize),
-}
-
-/// The children of an array or an object, with their links, in order.
-enum Children<'v> {
-    Array(std::iter::Enumerate<std::slice::Iter<'v, Value>>),
-    Object(serde_json::map::Iter<'v>),
-    None,
-}
-
-impl<'v> Children<'v> {
-    fn of(v: &'v Value) -> Self {
-        match v {
-            Value::Array(a) => Children::Array(a.iter().enumerate()),
-            Value::Object(o) => Children::Object(o.iter()),
-            _ => Children::None,
-        }
-    }
-
-    fn len(&self) -> usize {
-        match self {
-            Children::Array(a) => a.len(),
-            Children::Object(o) => o.len(),
-            Children::None => 0,
-        }
-    }
-}
-
-impl<'v> Iterator for Children<'v> {
-    type Item = (Link<'v>, &'v Value);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            Children::Array(a) => a.next().map(|(i, v)| (Link::Index(i), v)),
-            Children::Object(o) => o.next().map(|(k, v)| (Link::Name(k), v)),
-            Children::None => None,
-        }
-    }
-}
-
-impl DoubleEndedIterator for Children<'_> {
-    fn next_back(&mut self) -> Option<Self::Item> {
-        match self {
-            Children::Array(a) => a.next_back().map(|(i, v)| (Link::Index(i), v)),
-            Children::Object(o) => o.next_back().map(|(k, v)| (Link::Name(k), v)),
-            Children::None => None,
-        }
-    }
-}
-
-pub(crate) struct Eval<'v> {
-    root: &'v Value,
+pub(crate) struct Eval<'d, D: Doc<'d>> {
+    doc: D,
+    root: D::Node,
     limits: Limits,
     steps: u64,
     /// Whether to keep the paths of the nodes selected.
     located: bool,
     /// The links of the paths kept: each its parent's index and how the
     /// node is reached from it.
-    links: Vec<(usize, Link<'v>)>,
+    links: Vec<(usize, Link<D::Name>)>,
     /// Patterns taken from the document, compiled once per evaluation: for
     /// `match`, then for `search`.
     dynamic: [HashMap<String, Option<Regex>>; 2],
     /// How many patterns taken from the document were compiled.
     compiled: usize,
+    /// The children of a node, set aside by a descendant segment.
+    children: Vec<(Link<D::Name>, D::Node)>,
 }
 
 /// A value to compare or to give to a function: from the document (with
 /// its depth), from the query, or computed by `length` or `count`.
 #[derive(Debug, Clone, Copy)]
-enum Val<'a> {
-    Json(&'a Value, usize),
-    Literal(&'a Literal),
+enum Val<'q, N> {
+    Json(N, usize),
+    Literal(&'q Literal),
     Count(usize),
 }
 
-/// A [`Val`] seen as JSON.
-enum Prim<'a> {
+/// What a comparison sees of a value.
+enum Scalar<'a> {
     Null,
     Bool(bool),
     Num(Num),
-    Str(&'a str),
-    Array(&'a [Value]),
-    Object(&'a Map<String, Value>),
-}
-
-fn prim(v: &Value) -> Prim<'_> {
-    match v {
-        Value::Null => Prim::Null,
-        Value::Bool(b) => Prim::Bool(*b),
-        Value::Number(n) => Prim::Num(Num::of(n)),
-        Value::String(s) => Prim::Str(s),
-        Value::Array(a) => Prim::Array(a),
-        Value::Object(o) => Prim::Object(o),
-    }
-}
-
-impl<'a> Val<'a> {
-    fn prim(self) -> Prim<'a> {
-        match self {
-            Val::Json(v, _) => prim(v),
-            Val::Literal(l) => match l {
-                Literal::Null => Prim::Null,
-                Literal::Bool(b) => Prim::Bool(*b),
-                Literal::Number(n) => Prim::Num(*n),
-                Literal::String(s) => Prim::Str(s),
-            },
-            Val::Count(n) => Prim::Num(Num::Int(n as i128)),
-        }
-    }
-
-    fn depth(self) -> usize {
-        match self {
-            Val::Json(_, d) => d,
-            _ => 0,
-        }
-    }
-
-    fn as_str(self) -> Option<&'a str> {
-        match self.prim() {
-            Prim::Str(s) => Some(s),
-            _ => None,
-        }
-    }
+    Str(Cow<'a, str>),
+    /// An array or an object: compared deeply, never ordered.
+    Container,
 }
 
 /// Steps for work on `bytes` bytes, at `per` bytes a step.
@@ -183,9 +94,11 @@ fn count_steps(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-impl<'v> Eval<'v> {
-    pub fn new(root: &'v Value, limits: Limits, located: bool) -> Self {
-        Eval {
+impl<'d, D: Doc<'d>> Eval<'d, D> {
+    pub fn new(doc: D, limits: Limits, located: bool) -> Result<Self, Error> {
+        let root = doc.root()?;
+        Ok(Eval {
+            doc,
             root,
             limits,
             steps: 0,
@@ -193,10 +106,11 @@ impl<'v> Eval<'v> {
             links: Vec::new(),
             dynamic: [HashMap::new(), HashMap::new()],
             compiled: 0,
-        }
+            children: Vec::new(),
+        })
     }
 
-    pub fn root(&self) -> Node<'v> {
+    pub fn root(&self) -> Node<D::Node> {
         Node {
             value: self.root,
             depth: 0,
@@ -204,16 +118,24 @@ impl<'v> Eval<'v> {
         }
     }
 
+    #[inline]
     fn tick(&mut self, n: u64) -> Result<(), Error> {
-        self.steps = self.steps.saturating_add(n);
+        self.steps = self.steps.saturating_add(n).saturating_add(self.doc.cost());
         if self.steps > self.limits.max_steps() {
             return Err(Error::steps());
         }
         Ok(())
     }
 
+    /// Counts the cost of what was read since the last step: once the
+    /// evaluation is done, its last reads are counted too.
+    #[cfg_attr(not(feature = "raw"), allow(dead_code))]
+    pub fn finish(&mut self) -> Result<(), Error> {
+        self.tick(0)
+    }
+
     /// The depth of the children of `parent`, if within the limit.
-    fn child_depth(&self, parent: Node<'v>) -> Result<usize, Error> {
+    fn child_depth(&self, parent: Node<D::Node>) -> Result<usize, Error> {
         let depth = parent.depth + 1;
         if depth > self.limits.max_depth() {
             return Err(Error::depth());
@@ -222,7 +144,7 @@ impl<'v> Eval<'v> {
     }
 
     /// Keeps the link from `parent` to a child, when paths are kept.
-    fn link(&mut self, parent: Node<'v>, link: Link<'v>) -> usize {
+    fn link(&mut self, parent: Node<D::Node>, link: Link<D::Name>) -> usize {
         if self.located {
             self.links.push((parent.path, link));
             self.links.len() - 1
@@ -231,24 +153,31 @@ impl<'v> Eval<'v> {
         }
     }
 
-    /// The child `value` of `parent`, reached by `link`, added to `out`.
+    /// The child `node` of `parent`, reached by `link`, added to `out`.
     fn push(
         &mut self,
-        out: &mut Vec<Node<'v>>,
-        parent: Node<'v>,
-        value: &'v Value,
-        link: Link<'v>,
+        out: &mut Vec<Node<D::Node>>,
+        parent: Node<D::Node>,
+        node: D::Node,
+        link: Link<D::Name>,
     ) -> Result<(), Error> {
         self.tick(1)?;
         let depth = self.child_depth(parent)?;
         let path = self.link(parent, link);
-        out.push(Node { value, depth, path });
+        out.push(Node {
+            value: node,
+            depth,
+            path,
+        });
         Ok(())
     }
 
     /// The nodes selected, with their normalized paths: each element of a
     /// path, and each 8 bytes of a member name, costs a step.
-    pub fn located(&mut self, nodes: Vec<Node<'v>>) -> Result<Vec<LocatedNode<'v>>, Error> {
+    pub fn located(
+        &mut self,
+        nodes: Vec<Node<D::Node>>,
+    ) -> Result<Vec<(NormalizedPath, D::Node)>, Error> {
         let mut out = Vec::with_capacity(nodes.len());
         for node in nodes {
             let mut elements = Vec::new();
@@ -257,8 +186,9 @@ impl<'v> Eval<'v> {
                 let (parent, link) = self.links[at];
                 elements.push(match link {
                     Link::Name(n) => {
-                        self.tick(bytes_steps(n.len(), NAME_BYTES_PER_STEP))?;
-                        PathElement::Name(n.to_owned())
+                        let name = self.doc.name(n)?;
+                        self.tick(bytes_steps(name.len(), NAME_BYTES_PER_STEP))?;
+                        PathElement::Name(name.into_owned())
                     }
                     Link::Index(i) => {
                         self.tick(1)?;
@@ -268,7 +198,7 @@ impl<'v> Eval<'v> {
                 at = parent;
             }
             elements.reverse();
-            out.push(LocatedNode::new(NormalizedPath::from(elements), node.value));
+            out.push((NormalizedPath::from(elements), node.value));
         }
         Ok(out)
     }
@@ -278,9 +208,9 @@ impl<'v> Eval<'v> {
     pub fn nodes(
         &mut self,
         q: &Query,
-        current: Node<'v>,
+        current: Node<D::Node>,
         cap: usize,
-    ) -> Result<Vec<Node<'v>>, Error> {
+    ) -> Result<Vec<Node<D::Node>>, Error> {
         let start = if q.absolute { self.root() } else { current };
         if q.singular && !self.located {
             return Ok(self.singular(q, start)?.into_iter().take(cap).collect());
@@ -319,28 +249,36 @@ impl<'v> Eval<'v> {
     fn descendants(
         &mut self,
         selectors: &[Selector],
-        node: Node<'v>,
-        out: &mut Vec<Node<'v>>,
+        node: Node<D::Node>,
+        out: &mut Vec<Node<D::Node>>,
         cap: usize,
     ) -> Result<(), Error> {
         let mut stack = vec![node];
+        let mut children = std::mem::take(&mut self.children);
         while let Some(d) = stack.pop() {
             for s in selectors {
                 self.select(s, d, out, cap)?;
                 if out.len() >= cap {
+                    self.children = children;
                     return Ok(());
                 }
             }
             // Every child is examined, and costs a step; only arrays and
             // objects have selectable children.
-            let children = Children::of(d.value);
-            if children.len() == 0 {
+            if !self.doc.kind(d.value)?.is_container() {
+                continue;
+            }
+            children.clear();
+            for child in self.doc.children(d.value)? {
+                children.push(child?);
+            }
+            if children.is_empty() {
                 continue;
             }
             self.tick(count_steps(children.len()))?;
             let depth = self.child_depth(d)?;
-            for (link, c) in children.rev() {
-                if matches!(c, Value::Array(_) | Value::Object(_)) {
+            for &(link, c) in children.iter().rev() {
+                if self.doc.kind(c)?.is_container() {
                     let path = self.link(d, link);
                     stack.push(Node {
                         value: c,
@@ -350,24 +288,29 @@ impl<'v> Eval<'v> {
                 }
             }
         }
+        self.children = children;
         Ok(())
     }
 
     /// The node a singular query selects, if any.
-    fn singular(&mut self, q: &Query, start: Node<'v>) -> Result<Option<Node<'v>>, Error> {
+    fn singular(
+        &mut self,
+        q: &Query,
+        start: Node<D::Node>,
+    ) -> Result<Option<Node<D::Node>>, Error> {
         let mut node = start;
         for segment in &q.segments {
             self.tick(1)?;
-            let next = match (&segment.selectors[0], node.value) {
-                (Selector::Name(n), Value::Object(o)) => o.get(&**n),
-                (Selector::Index(i), Value::Array(a)) => index(*i, a.len()).map(|i| &a[i]),
+            let next = match &segment.selectors[0] {
+                Selector::Name(n) => self.doc.member(node.value, n)?.map(|(_, v)| v),
+                Selector::Index(i) => self.doc.element(node.value, *i)?.map(|(_, v)| v),
                 _ => None,
             };
-            let Some(value) = next else {
+            let Some(next) = next else {
                 return Ok(None);
             };
             node = Node {
-                value,
+                value: next,
                 depth: self.child_depth(node)?,
                 path: NO_PATH,
             };
@@ -378,84 +321,114 @@ impl<'v> Eval<'v> {
     fn select(
         &mut self,
         s: &Selector,
-        node: Node<'v>,
-        out: &mut Vec<Node<'v>>,
+        node: Node<D::Node>,
+        out: &mut Vec<Node<D::Node>>,
         cap: usize,
     ) -> Result<(), Error> {
         self.tick(1)?;
-        match (s, node.value) {
-            (Selector::Name(n), Value::Object(o)) => {
-                if let Some((k, v)) = o.get_key_value(&**n) {
-                    self.push(out, node, v, Link::Name(k))?;
+        match s {
+            Selector::Name(n) => {
+                if let Some((name, v)) = self.doc.member(node.value, n)? {
+                    self.push(out, node, v, Link::Name(name))?;
                 }
             }
-            (Selector::Wildcard, _) => {
-                for (link, v) in Children::of(node.value) {
+            Selector::Wildcard => {
+                for child in self.doc.children(node.value)? {
                     if out.len() >= cap {
                         break;
                     }
+                    let (link, v) = child?;
                     self.push(out, node, v, link)?;
                 }
             }
-            (Selector::Index(i), Value::Array(a)) => {
-                if let Some(i) = index(*i, a.len()) {
-                    self.push(out, node, &a[i], Link::Index(i))?;
+            Selector::Index(i) => {
+                if let Some((i, v)) = self.doc.element(node.value, *i)? {
+                    self.push(out, node, v, Link::Index(i))?;
                 }
             }
-            (Selector::Slice { start, end, step }, Value::Array(a)) => {
-                let step = step.unwrap_or(1);
-                if step == 0 {
-                    return Ok(());
-                }
-                // Lengths and bounds stay far within i64: arrays are
-                // smaller than 2^62 elements, bounds within ±2^53.
-                #[allow(clippy::cast_possible_wrap)]
-                let len = a.len() as i64;
-                let norm = |i: i64| if i >= 0 { i } else { len + i };
-                let (mut i, end) = if step > 0 {
-                    (
-                        norm(start.unwrap_or(0)).clamp(0, len),
-                        norm(end.unwrap_or(len)).clamp(0, len),
-                    )
-                } else {
-                    (
-                        norm(start.unwrap_or(len - 1)).clamp(-1, len - 1),
-                        norm(end.unwrap_or(-len - 1)).clamp(-1, len - 1),
-                    )
-                };
-                while (if step > 0 { i < end } else { end < i }) && out.len() < cap {
-                    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-                    let u = i as usize;
-                    self.push(out, node, &a[u], Link::Index(u))?;
-                    i += step;
-                }
+            Selector::Slice { start, end, step } => {
+                self.slice(node, (*start, *end, step.unwrap_or(1)), out, cap)?;
             }
-            (Selector::Filter(e), _) => {
-                let children = Children::of(node.value);
-                if children.len() == 0 {
-                    return Ok(());
-                }
-                let depth = self.child_depth(node)?;
-                for (link, v) in children {
+            Selector::Filter(e) => {
+                // The depth of the children, checked when there is one.
+                let mut depth = None;
+                for child in self.doc.children(node.value)? {
                     if out.len() >= cap {
                         break;
                     }
-                    let child = Node {
+                    let (link, v) = child?;
+                    let depth = match depth {
+                        Some(d) => d,
+                        None => *depth.insert(self.child_depth(node)?),
+                    };
+                    let current = Node {
                         value: v,
                         depth,
                         path: NO_PATH,
                     };
-                    if self.logical(e, child)? {
+                    if self.logical(e, current)? {
                         self.push(out, node, v, link)?;
                     }
                 }
             }
-            _ => {}
         }
         Ok(())
     }
 
-    fn logical(&mut self, e: &Logical, current: Node<'v>) -> Result<bool, Error> {
+    /// A slice selector (RFC 9535 §2.3.4.2) on an array.
+    fn slice(
+        &mut self,
+        node: Node<D::Node>,
+        (start, end, step): (Option<i64>, Option<i64>, i64),
+        out: &mut Vec<Node<D::Node>>,
+        cap: usize,
+    ) -> Result<(), Error> {
+        if step == 0 || self.doc.kind(node.value)? != Kind::Array {
+            return Ok(());
+        }
+        // Lengths and bounds stay far within i64: arrays are smaller than
+        // 2^62 elements, bounds within ±2^53.
+        #[allow(clippy::cast_possible_wrap)]
+        let len = self.doc.len(node.value)? as i64;
+        let norm = |i: i64| if i >= 0 { i } else { len + i };
+        if step > 0 {
+            let lower = norm(start.unwrap_or(0)).clamp(0, len);
+            let upper = norm(end.unwrap_or(len)).clamp(0, len);
+            for child in self.doc.children(node.value)? {
+                let (link, v) = child?;
+                let Link::Index(i) = link else { continue };
+                #[allow(clippy::cast_possible_wrap)]
+                let i = i as i64;
+                if i >= upper || out.len() >= cap {
+                    break;
+                }
+                if i >= lower && (i - lower) % step == 0 {
+                    self.push(out, node, v, link)?;
+                }
+            }
+        } else {
+            let upper = norm(start.unwrap_or(len - 1)).clamp(-1, len - 1);
+            let lower = norm(end.unwrap_or(-len - 1)).clamp(-1, len - 1);
+            if lower >= upper {
+                return Ok(());
+            }
+            let mut elements = Vec::new();
+            for child in self.doc.children(node.value)? {
+                let (_, v) = child?;
+                elements.push(v);
+            }
+            let mut i = upper;
+            while lower < i && out.len() < cap {
+                #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+                let u = i as usize;
+                self.push(out, node, elements[u], Link::Index(u))?;
+                i += step;
+            }
+        }
+        Ok(())
+    }
+
+    fn logical(&mut self, e: &Logical, current: Node<D::Node>) -> Result<bool, Error> {
         self.tick(1)?;
         Ok(match e {
             Logical::Or(items) => {
@@ -496,9 +469,9 @@ impl<'v> Eval<'v> {
     fn nodes_unlocated(
         &mut self,
         q: &Query,
-        current: Node<'v>,
+        current: Node<D::Node>,
         cap: usize,
-    ) -> Result<Vec<Node<'v>>, Error> {
+    ) -> Result<Vec<Node<D::Node>>, Error> {
         let located = std::mem::replace(&mut self.located, false);
         let r = self.nodes(q, current, cap);
         self.located = located;
@@ -507,10 +480,11 @@ impl<'v> Eval<'v> {
 
     /// The value of a comparison operand or a `ValueType` argument: a
     /// literal, the node of a singular query, or a function's result.
-    fn operand<'a>(&mut self, o: &'a Operand, current: Node<'v>) -> Result<Option<Val<'a>>, Error>
-    where
-        'v: 'a,
-    {
+    fn operand<'q>(
+        &mut self,
+        o: &'q Operand,
+        current: Node<D::Node>,
+    ) -> Result<Option<Val<'q, D::Node>>, Error> {
         match o {
             Operand::Literal(l) => Ok(Some(Val::Literal(l))),
             Operand::Query(q) => {
@@ -525,18 +499,26 @@ impl<'v> Eval<'v> {
 
     /// The result of a function returning `ValueType`; type checking leaves
     /// no other call, and no other argument, here.
-    fn value<'a>(&mut self, c: &'a Call, current: Node<'v>) -> Result<Option<Val<'a>>, Error>
-    where
-        'v: 'a,
-    {
+    fn value<'q>(
+        &mut self,
+        c: &'q Call,
+        current: Node<D::Node>,
+    ) -> Result<Option<Val<'q, D::Node>>, Error> {
         Ok(match (c.func, &c.args[0]) {
-            (Func::Length, arg) => match self.operand(arg, current)?.map(Val::prim) {
-                Some(Prim::Str(s)) => {
+            (Func::Length, arg) => match self.operand(arg, current)? {
+                Some(Val::Json(n, _)) => match self.doc.kind(n)? {
+                    Kind::String => {
+                        let s = self.doc.string(n)?;
+                        self.tick(bytes_steps(s.len(), BYTES_PER_STEP))?;
+                        Some(Val::Count(s.chars().count()))
+                    }
+                    Kind::Array | Kind::Object => Some(Val::Count(self.doc.len(n)?)),
+                    _ => None,
+                },
+                Some(Val::Literal(Literal::String(s))) => {
                     self.tick(bytes_steps(s.len(), BYTES_PER_STEP))?;
                     Some(Val::Count(s.chars().count()))
                 }
-                Some(Prim::Array(a)) => Some(Val::Count(a.len())),
-                Some(Prim::Object(o)) => Some(Val::Count(o.len())),
                 _ => None,
             },
             (Func::Count, Operand::Query(q)) => Some(Val::Count(
@@ -552,106 +534,152 @@ impl<'v> Eval<'v> {
         })
     }
 
+    /// The text of a value that is a string.
+    fn text<'q>(&self, v: Option<Val<'q, D::Node>>) -> Result<Option<Cow<'q, str>>, Error>
+    where
+        'd: 'q,
+    {
+        Ok(match v {
+            Some(Val::Json(n, _)) if self.doc.kind(n)? == Kind::String => Some(self.doc.string(n)?),
+            Some(Val::Literal(Literal::String(s))) => Some(Cow::Borrowed(s)),
+            _ => None,
+        })
+    }
+
     /// The result of a function returning `LogicalType`: `match`, `search`.
     /// Matching costs a step per byte of the subject.
-    fn test(&mut self, c: &Call, current: Node<'v>) -> Result<bool, Error> {
+    fn test(&mut self, c: &Call, current: Node<D::Node>) -> Result<bool, Error> {
         let subject = self.operand(&c.args[0], current)?;
-        let Some(subject) = subject.and_then(Val::as_str) else {
+        let Some(subject) = self.text(subject)? else {
             return Ok(false);
         };
         let whole = c.func == Func::Match;
         match &c.pattern {
             Pattern::Compiled(re) => {
                 self.tick(bytes_steps(subject.len(), 1))?;
-                return Ok(re.is_match(subject));
+                return Ok(re.is_match(&subject));
             }
             Pattern::Invalid => return Ok(false),
             Pattern::Dynamic => {}
         }
         let pattern = self.operand(&c.args[1], current)?;
-        let Some(pattern) = pattern.and_then(Val::as_str) else {
+        let Some(pattern) = self.text(pattern)? else {
             return Ok(false);
         };
         let which = usize::from(!whole);
-        if !self.dynamic[which].contains_key(pattern) {
+        if !self.dynamic[which].contains_key(pattern.as_ref()) {
             if self.compiled >= self.limits.max_regexes() {
                 return Err(Error::regexes(self.limits.max_regexes()));
             }
             self.compiled += 1;
             self.tick(REGEX_STEPS)?;
-            let re = iregexp::compile(pattern, whole, self.limits.max_regex_size());
-            self.dynamic[which].insert(pattern.to_owned(), re);
+            let re = iregexp::compile(&pattern, whole, self.limits.max_regex_size());
+            self.dynamic[which].insert(pattern.clone().into_owned(), re);
         }
         self.tick(bytes_steps(subject.len(), 1))?;
-        Ok(self.dynamic[which][pattern]
+        Ok(self.dynamic[which][pattern.as_ref()]
             .as_ref()
-            .is_some_and(|re| re.is_match(subject)))
+            .is_some_and(|re| re.is_match(&subject)))
+    }
+
+    /// What a comparison sees of a value.
+    fn scalar<'q>(&self, v: Val<'q, D::Node>) -> Result<Scalar<'q>, Error>
+    where
+        'd: 'q,
+    {
+        Ok(match v {
+            Val::Json(n, _) => match self.doc.kind(n)? {
+                Kind::Null => Scalar::Null,
+                Kind::Bool(b) => Scalar::Bool(b),
+                Kind::Number => Scalar::Num(self.doc.number(n)?),
+                Kind::String => Scalar::Str(self.doc.string(n)?),
+                Kind::Array | Kind::Object => Scalar::Container,
+            },
+            Val::Literal(l) => match l {
+                Literal::Null => Scalar::Null,
+                Literal::Bool(b) => Scalar::Bool(*b),
+                Literal::Number(n) => Scalar::Num(*n),
+                Literal::String(s) => Scalar::Str(Cow::Borrowed(s)),
+            },
+            Val::Count(n) => Scalar::Num(Num::Int(n as i128)),
+        })
     }
 
     /// `==` of two comparables (RFC 9535 §2.3.5.2.2): Nothing equals only
     /// Nothing; arrays and objects are compared deeply, numbers by value.
-    fn equal(&mut self, a: Option<Val<'_>>, b: Option<Val<'_>>) -> Result<bool, Error> {
+    fn equal(
+        &mut self,
+        a: Option<Val<'_, D::Node>>,
+        b: Option<Val<'_, D::Node>>,
+    ) -> Result<bool, Error> {
         let (a, b) = match (a, b) {
             (None, None) => return Ok(true),
             (Some(a), Some(b)) => (a, b),
             _ => return Ok(false),
         };
-        let depth = a.depth().max(b.depth());
-        match (a, b) {
-            (Val::Json(x, _), Val::Json(y, _))
-                if matches!(
-                    (x, y),
-                    (Value::Array(_), Value::Array(_)) | (Value::Object(_), Value::Object(_))
-                ) =>
-            {
-                self.deep_equal(x, y, depth)
+        if let (Val::Json(x, dx), Val::Json(y, dy)) = (a, b) {
+            let (kx, ky) = (self.doc.kind(x)?, self.doc.kind(y)?);
+            if kx.is_container() || ky.is_container() {
+                return if kx == ky {
+                    self.deep_equal(x, y, dx.max(dy))
+                } else {
+                    Ok(false)
+                };
             }
-            _ => self.prim_equal(&a.prim(), &b.prim()),
         }
+        let (x, y) = (self.scalar(a)?, self.scalar(b)?);
+        self.scalar_equal(&x, &y)
     }
 
-    /// Whether `x` and `y`, nodes at `depth`, are equal, deeply, without
-    /// recursion: each element or member compared costs a step, paid before
-    /// it is set aside, and the pairs are compared in document order.
-    fn deep_equal(&mut self, x: &Value, y: &Value, depth: usize) -> Result<bool, Error> {
-        let mut pending: Vec<(&Value, &Value, usize)> = vec![(x, y, depth)];
+    /// Whether `x` and `y`, arrays or objects of the same kind at `depth`,
+    /// are equal, deeply, without recursion: each element or member
+    /// compared costs a step, paid before it is set aside, and the pairs
+    /// are compared in document order.
+    fn deep_equal(&mut self, x: D::Node, y: D::Node, depth: usize) -> Result<bool, Error> {
+        let mut pending = vec![(x, y, depth)];
         while let Some((a, b, depth)) = pending.pop() {
-            match (a, b) {
-                (Value::Array(x), Value::Array(y)) => {
-                    if x.len() != y.len() {
+            let (ka, kb) = (self.doc.kind(a)?, self.doc.kind(b)?);
+            match (ka, kb) {
+                (Kind::Array, Kind::Array) | (Kind::Object, Kind::Object) => {
+                    let len = self.doc.len(a)?;
+                    if len != self.doc.len(b)? {
                         return Ok(false);
                     }
-                    if x.is_empty() {
+                    if len == 0 {
                         continue;
                     }
-                    self.tick(count_steps(x.len()))?;
-                    if depth + 1 > self.limits.max_depth() {
-                        return Err(Error::depth());
-                    }
-                    pending.extend(x.iter().zip(y).rev().map(|(a, b)| (a, b, depth + 1)));
-                }
-                (Value::Object(x), Value::Object(y)) => {
-                    if x.len() != y.len() {
-                        return Ok(false);
-                    }
-                    if x.is_empty() {
-                        continue;
-                    }
-                    self.tick(count_steps(x.len()))?;
+                    self.tick(count_steps(len))?;
                     if depth + 1 > self.limits.max_depth() {
                         return Err(Error::depth());
                     }
                     let start = pending.len();
-                    for (k, a) in x {
-                        match y.get(k) {
-                            Some(b) => pending.push((a, b, depth + 1)),
-                            None => return Ok(false),
+                    if ka == Kind::Array {
+                        let mut right = self.doc.children(b)?;
+                        for left in self.doc.children(a)? {
+                            let (_, l) = left?;
+                            let Some(r) = right.next() else {
+                                return Ok(false);
+                            };
+                            pending.push((l, r?.1, depth + 1));
+                        }
+                    } else {
+                        for left in self.doc.children(a)? {
+                            let (link, l) = left?;
+                            let Link::Name(name) = link else { continue };
+                            let name = self.doc.name(name)?;
+                            match self.doc.member(b, &name)? {
+                                Some((_, r)) => pending.push((l, r, depth + 1)),
+                                None => return Ok(false),
+                            }
                         }
                     }
                     pending[start..].reverse();
                 }
-                (a, b) => {
-                    if !self.prim_equal(&prim(a), &prim(b))? {
+                (ka, kb) if ka.is_container() || kb.is_container() => return Ok(false),
+                _ => {
+                    let x = self.scalar(Val::Json(a, depth))?;
+                    let y = self.scalar(Val::Json(b, depth))?;
+                    if !self.scalar_equal(&x, &y)? {
                         return Ok(false);
                     }
                 }
@@ -660,14 +688,13 @@ impl<'v> Eval<'v> {
         Ok(true)
     }
 
-    /// `==` of two values, arrays and objects excepted (never equal to
-    /// anything here: those compared deeply do not come here).
-    fn prim_equal(&mut self, a: &Prim<'_>, b: &Prim<'_>) -> Result<bool, Error> {
+    /// `==` of two values that are not both arrays or objects.
+    fn scalar_equal(&mut self, a: &Scalar<'_>, b: &Scalar<'_>) -> Result<bool, Error> {
         Ok(match (a, b) {
-            (Prim::Null, Prim::Null) => true,
-            (Prim::Bool(x), Prim::Bool(y)) => x == y,
-            (Prim::Num(x), Prim::Num(y)) => x.compare(*y) == Some(core::cmp::Ordering::Equal),
-            (Prim::Str(x), Prim::Str(y)) => {
+            (Scalar::Null, Scalar::Null) => true,
+            (Scalar::Bool(x), Scalar::Bool(y)) => x == y,
+            (Scalar::Num(x), Scalar::Num(y)) => x.compare(*y) == Some(core::cmp::Ordering::Equal),
+            (Scalar::Str(x), Scalar::Str(y)) => {
                 self.tick(bytes_steps(x.len().min(y.len()), BYTES_PER_STEP))?;
                 x == y
             }
@@ -677,13 +704,17 @@ impl<'v> Eval<'v> {
 
     /// `<`: of two numbers, or of two strings by their Unicode scalar
     /// values; false otherwise.
-    fn less(&mut self, a: Option<Val<'_>>, b: Option<Val<'_>>) -> Result<bool, Error> {
+    fn less(
+        &mut self,
+        a: Option<Val<'_, D::Node>>,
+        b: Option<Val<'_, D::Node>>,
+    ) -> Result<bool, Error> {
         let (Some(a), Some(b)) = (a, b) else {
             return Ok(false);
         };
-        Ok(match (a.prim(), b.prim()) {
-            (Prim::Num(x), Prim::Num(y)) => x.compare(y) == Some(core::cmp::Ordering::Less),
-            (Prim::Str(x), Prim::Str(y)) => {
+        Ok(match (self.scalar(a)?, self.scalar(b)?) {
+            (Scalar::Num(x), Scalar::Num(y)) => x.compare(y) == Some(core::cmp::Ordering::Less),
+            (Scalar::Str(x), Scalar::Str(y)) => {
                 self.tick(bytes_steps(x.len().min(y.len()), BYTES_PER_STEP))?;
                 // UTF-8 orders strings as their code points.
                 x < y
@@ -693,12 +724,12 @@ impl<'v> Eval<'v> {
     }
 }
 
-/// The position of index `i` (negative: from the end) in an array of `len`.
-fn index(i: i64, len: usize) -> Option<usize> {
-    if i >= 0 {
-        let i = usize::try_from(i).ok()?;
-        (i < len).then_some(i)
-    } else {
-        len.checked_sub(usize::try_from(i.unsigned_abs()).ok()?)
-    }
+/// The nodes selected, with their normalized paths, as the API gives them.
+pub(crate) fn located_nodes(
+    nodes: Vec<(NormalizedPath, &serde_json::Value)>,
+) -> Vec<LocatedNode<'_>> {
+    nodes
+        .into_iter()
+        .map(|(path, value)| LocatedNode::new(path, value))
+        .collect()
 }

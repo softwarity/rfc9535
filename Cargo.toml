@@ -28,6 +28,14 @@ regex = { version = "1.13.2", default-features = false, features = [
     "perf-inline",
 ] }
 
+[features]
+# Evaluation straight on JSON text, without building a serde_json::Value:
+# JsonPath::matches_slice.
+raw = []
+
+[package.metadata.docs.rs]
+all-features = true
+
 [workspace]
 members = [".", "compare"]
 

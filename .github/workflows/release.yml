@@ -44,7 +44,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
-      - run: cargo test --workspace --all-targets --locked && cargo test -p rfc9535 --doc --locked
+      - run: cargo test --workspace --all-targets --all-features --locked && cargo test -p rfc9535 --doc --all-features --locked && cargo test -p rfc9535 --locked
       # What `cargo publish` would verify: the packaged crate builds alone.
       - run: cargo package -p rfc9535 --locked
 

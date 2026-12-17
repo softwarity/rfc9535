@@ -23,6 +23,11 @@ export const routes: Routes = [
     loadComponent: () => import('./pages/api.component').then((m) => m.ApiComponent),
   },
   {
+    path: 'modes',
+    title: 'Two modes - rfc9535',
+    loadComponent: () => import('./pages/modes.component').then((m) => m.ModesComponent),
+  },
+  {
     path: 'safety',
     title: 'Untrusted input - rfc9535',
     loadComponent: () => import('./pages/safety.component').then((m) => m.SafetyComponent),

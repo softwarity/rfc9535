@@ -3,7 +3,7 @@ use core::fmt;
 /// The category of an [`Error`].
 ///
 /// The first seven are raised by [`JsonPath::compile`](crate::JsonPath::compile),
-/// the last two by evaluation.
+/// the last three by evaluation.
 ///
 /// ```
 /// use rfc9535::{ErrorKind, JsonPath};
@@ -46,6 +46,10 @@ pub enum ErrorKind {
     /// The evaluation reached a node nested deeper in the document than
     /// [`Limits::max_depth`](crate::Limits::max_depth).
     DocumentTooDeep,
+    /// The part of a JSON text an evaluation read is not JSON. Raised only
+    /// by evaluations on JSON text, such as `JsonPath::matches_slice` (the
+    /// `raw` feature).
+    InvalidJson,
 }
 
 /// An error raised while compiling or evaluating a JSONPath query.
@@ -93,6 +97,15 @@ impl Error {
         }
     }
 
+    #[cfg_attr(not(feature = "raw"), allow(dead_code))]
+    pub(crate) fn json(at: usize) -> Self {
+        Error {
+            kind: ErrorKind::InvalidJson,
+            position: None,
+            message: format!("invalid JSON at byte {at} of the document"),
+        }
+    }
+
     pub(crate) fn depth() -> Self {
         Error {
             kind: ErrorKind::DocumentTooDeep,
@@ -113,9 +126,10 @@ impl Error {
 
     /// The byte offset in the query text where the error was found.
     ///
-    /// It is `None` for the errors of evaluation, [`ErrorKind::LimitExceeded`]
-    /// and [`ErrorKind::DocumentTooDeep`], which are not tied to a place in
-    /// the query.
+    /// It is `None` for the errors of evaluation, [`ErrorKind::LimitExceeded`],
+    /// [`ErrorKind::DocumentTooDeep`] and [`ErrorKind::InvalidJson`], which
+    /// are not tied to a place in the query (the message of `InvalidJson`
+    /// gives the byte offset in the JSON text).
     ///
     /// ```
     /// # use rfc9535::JsonPath;

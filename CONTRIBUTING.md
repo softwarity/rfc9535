@@ -4,10 +4,11 @@
 
 ```sh
 git submodule update --init      # the JSONPath Compliance Test Suite, in tests/cts
-cargo test --workspace           # unit tests, compliance suite, doctests
-cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --all-features   # unit tests, compliance suite, doctests, raw mode
+cargo test -p rfc9535                   # without the raw feature
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all --check
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p rfc9535
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p rfc9535 --all-features
 ```
 
 The compliance test suite is a git submodule pinned to a commit of

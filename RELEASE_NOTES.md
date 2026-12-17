@@ -38,6 +38,13 @@ evaluation, or a 64 KiB query several gigabytes of memory. Fixed:
 
 ### Added
 
+- Evaluation straight on JSON text, without building a `serde_json::Value`:
+  `JsonPath::matches_slice`, with the `raw` feature. It reads only what the
+  query needs and stops at the first node found: for one selector or a few
+  on a message not parsed otherwise, 5 to 7 times faster than parsing then
+  matching when the query reads a few fields. Same answers as `matches` on
+  valid JSON; `ErrorKind::InvalidJson` when the part read is not JSON. The
+  README and the documentation site say when to use which mode.
 - `Limits::with_max_regexes`, `Limits::max_regexes`,
   `Limits::DEFAULT_MAX_REGEXES`, `ErrorKind::TooManyRegexes`.
 - `JsonPath` implements `Hash`.

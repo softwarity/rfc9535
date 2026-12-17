@@ -51,6 +51,7 @@ for node in path.query_located(&doc)? {
 | `JsonPath::query(&Value)` | The nodelist's values: `Vec<&Value>`, in order, duplicates included. |
 | `JsonPath::query_located(&Value)` | The nodelist with normalized paths: `Vec<LocatedNode>`. |
 | `JsonPath::matches(&Value)` | `true` if the nodelist is not empty; stops at the first node. |
+| `JsonPath::matches_slice(&[u8])` | The same on JSON text, without parsing it (`raw` feature). |
 | `JsonPath::with_limits(Limits)` | The same compiled query with other evaluation limits. |
 | `JsonPath::is_singular()`, `source()` | Whether the query is a singular query; its text. |
 | `NormalizedPath` | `Display` as `$['a'][0]`, `elements()`, `get(&Value)`, `to_json_pointer()`. |
@@ -134,26 +135,81 @@ with 1000 books (150 KB).
 
 | | rfc9535 | serde_json_path | jsonpath-rust |
 |---|---|---|---|
-| compile `$.store.book[2].title` | **141 ns** | 586 ns | 2.55 µs |
-| compile `$.store.book[?@.price < 10 && @.category == 'fiction'].title` | **395 ns** | 2.16 µs | 7.19 µs |
-| compile, with `search()` and `length()` | **1.81 µs** | 4.12 µs | 8.11 µs |
-| small: `$.store.book[2].title` | **52 ns** | 147 ns | 614 ns |
-| small: `$.store.book[*].author` | **188 ns** | 454 ns | 1.15 µs |
-| small: `$..price` | **270 ns** | 402 ns | 3.88 µs |
-| small: filter | **277 ns** | 316 ns | 1.27 µs |
-| small: `search()` and `length()` | **403 ns** | 44.8 µs | 16.2 µs |
-| medium: `$.store.book[2].title` | **91 ns** | 992 ns | 1.37 µs |
-| medium: `$.store.book[*].author` | **59.5 µs** | 94.7 µs | 657 µs |
-| medium: `$..price` | **95.7 µs** | 214 µs | 1.22 ms |
-| medium: filter | **43.2 µs** | 51.0 µs | 195 µs |
-| medium: `search()` and `length()` | **62.7 µs** | 9.20 ms | 2.14 ms |
-| medium: does the filter select anything? | **162 ns** (`matches`) | 32.6 µs | 195 µs |
+| compile `$.store.book[2].title` | **138 ns** | 630 ns | 2.6 µs |
+| compile `$.store.book[?@.price < 10 && @.category == 'fiction'].title` | **425 ns** | 2.2 µs | 6.5 µs |
+| compile, with `search()` and `length()` | **1.8 µs** | 4.6 µs | 8.3 µs |
+| small: `$.store.book[2].title` | **43 ns** | 161 ns | 296 ns |
+| small: `$.store.book[*].author` | **124 ns** | 203 ns | 772 ns |
+| small: `$..price` | **269 ns** | 356 ns | 3.9 µs |
+| small: filter | **257 ns** | 316 ns | 1.1 µs |
+| small: `search()` and `length()` | **354 ns** | 29.7 µs | 5.7 µs |
+| medium: `$.store.book[2].title` | **46 ns** | 168 ns | 322 ns |
+| medium: `$.store.book[*].author` | **11.9 µs** | 17.8 µs | 139 µs |
+| medium: `$..price` | **31.1 µs** | 48.0 µs | 817 µs |
+| medium: filter | **29.7 µs** | 34.8 µs | 179 µs |
+| medium: `search()` and `length()` | **72.8 µs** | 7.53 ms | 1.86 ms |
+| medium: does the filter select anything? | **163 ns** (`matches`) | 28.2 µs | 144 µs |
 
 Regular expressions written in the query are compiled with it, once;
 `matches` stops at the first node. Parsing the medium document into a
-`serde_json::Value` takes 375 µs, more than any of these queries: only
-validating it (`serde::de::IgnoredAny`) takes 112 µs. Evaluating straight on
-the bytes could save at most that difference; it is not implemented.
+`serde_json::Value` takes 417 µs, more than any of these queries: hence the
+second mode below.
+
+## Two modes: a parsed value, or the JSON text
+
+`matches` evaluates a query on a `serde_json::Value`. With the `raw`
+feature, `matches_slice` evaluates it straight on the JSON text, without
+building the value: it reads only what the query needs, skips the rest, and
+stops at the first node found.
+
+```toml
+rfc9535 = { version = "0.1", features = ["raw"] }
+```
+
+```rust
+let selector = JsonPath::compile("$[?@.type == 'order']")?;
+if selector.matches_slice(body)? { /* deliver */ }
+```
+
+For valid JSON, both give the same answer (the compliance suite and the
+differential tests check it). For invalid JSON, `matches_slice` fails with
+`ErrorKind::InvalidJson` when the part it reads is not JSON; it does not
+check the values it skips beyond their brackets and quotes, so its answer on
+an invalid text is otherwise unspecified. Validate the text elsewhere if
+that matters.
+
+Parse then `matches`, against `matches_slice`, on messages made of a header
+and a list of items (same machine, medians):
+
+| Query | 1 KB | 10 KB | 100 KB | 1 MB |
+|---|---|---|---|---|
+| the header, by a field: `$[?@.type == 'order']` | **0.75 µs** / 4.0 µs | **5.1 µs** / 34 µs | **49 µs** / 350 µs | **0.50 ms** / 3.5 ms |
+| a filter on every item: `$.items[?@.qty > 1000]` | **2.5 µs** / 4.1 µs | **22 µs** / 36 µs | **215 µs** / 372 µs | **2.2 ms** / 3.7 ms |
+| a descendant segment: `$..[?@.sku == 'none']` | 10.4 µs / **5.5 µs** | 89 µs / **46 µs** | 0.85 ms / **0.47 ms** | 8.6 ms / **4.7 ms** |
+
+(`matches_slice` / parse then `matches`.) With several selectors on the
+same 100 KB message, reading the text once per selector against parsing it
+once: 1 selector 49 µs / 338 µs, 4 selectors 239 µs / 340 µs, 8 selectors
+502 µs / 494 µs, 16 selectors 931 µs / 552 µs.
+
+**Which to use:**
+
+- **One selector, or a few (up to about six), on a text not parsed
+  otherwise**: `matches_slice`. It is 5 to 7 times faster when the query
+  looks at a few fields, about 1.7 times when it reads a whole array.
+- **Many selectors on the same text**, or a text you parse anyway: parse it
+  once and use `matches` for each; each `matches_slice` reads the text
+  again.
+- **Descendant segments (`..`), and filters that refer to the root (`$`)
+  for each element**: `matches` on a parsed value. On text they read the
+  same bytes again and again, about 1.8 times slower.
+- **Small messages (about 1 KB)**: either; the difference is a few
+  microseconds.
+- **The selected values themselves, or their paths**: `query` and
+  `query_located`, on a parsed value.
+
+Reading the text costs a step per 64 bytes scanned, so a query may need
+more of its step budget with `matches_slice`.
 
 ## Untrusted input
 

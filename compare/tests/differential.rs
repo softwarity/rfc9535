@@ -40,6 +40,11 @@ fn every_difference_is_classified() {
             println!("    {q}");
         }
         assert!(
+            report.raw_disagreements.is_empty(),
+            "matches_slice disagrees with matches: {:?}",
+            report.raw_disagreements.first()
+        );
+        assert!(
             report.panics.is_empty(),
             "rfc9535 panicked on {:?}",
             report.panics
