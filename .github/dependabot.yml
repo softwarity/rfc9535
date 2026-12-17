@@ -18,3 +18,15 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  - package-ecosystem: npm
+    directory: /docs
+    schedule:
+      interval: weekly
+    ignore:
+      # Angular's compiler pins TypeScript (Angular 22: >=6.0 <6.1); a major
+      # TypeScript comes with the Angular release that supports it.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+    groups:
+      doc-site:
+        patterns: ["*"]
