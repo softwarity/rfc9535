@@ -30,39 +30,35 @@ cargo +nightly fuzz run compile_query -- -max_total_time=300
 
 ## Maintainers: releases
 
-Releases are published to crates.io by `.github/workflows/release.yml` when
-a `v*` tag is pushed, through
-[Trusted Publishing](https://crates.io/docs/trusted-publishing): no token is
-stored in GitHub. Trusted Publishing can only be configured on a crate that
-already exists, so the first version is published by hand.
+Releases are made by `.github/workflows/release.yml`, run by hand from the
+**Actions** tab (**Release → Run workflow**, then pick `patch`, `minor` or
+`major`). It runs the tests, then
+[`softwarity/release-flow`](https://github.com/softwarity/release-flow):
+
+1. the next version is computed from the highest `vX.Y.Z` tag and written
+   into `Cargo.toml` (and `Cargo.lock`);
+2. the `## NEXT RELEASE` section of `RELEASE_NOTES.md` becomes the
+   version's section, and a fresh `## NEXT RELEASE` is opened;
+3. the release commit and the tag are made on the runner, the crate is
+   published to crates.io (skipped if that version is already there), and
+   only then are the commit and the tag pushed and the GitHub Release
+   created. A refused publish leaves nothing behind.
+
+Write the notes of each change under `## NEXT RELEASE` in
+`RELEASE_NOTES.md`, never under a version number: the workflow stamps it.
+
+crates.io receives the crate through
+[Trusted Publishing](https://crates.io/docs/trusted-publishing): no
+crates.io token is stored in GitHub.
 
 ### One-time setup
 
-1. Publish the first version by hand, from an up-to-date `main` whose
-   `Cargo.toml` has that version, with a crates.io API token
-   (`cargo login`):
-
-   ```sh
-   cargo publish -p rfc9535 --dry-run   # check the list of packaged files
-   cargo publish -p rfc9535
-   git tag v0.1.0 && git push origin v0.1.0
-   ```
-
-   The release workflow runs for that tag too, sees that the version is
-   already on crates.io, and stops without publishing.
-2. On crates.io, in the crate's **Settings → Trusted Publishing**, add a
+1. On crates.io, in the crate's **Settings → Trusted Publishing**, add a
    GitHub publisher: owner `softwarity`, repository `rfc9535`, workflow
-   `release.yml`, environment `release`.
-3. On GitHub, in **Settings → Environments**, create the `release`
-   environment. Restrict it to tags matching `v*`, and add required
-   reviewers if every publication must be approved.
-4. Revoke the API token used for the first publish if it is no longer
-   needed.
-
-### Each release
-
-1. Set the new version in `Cargo.toml`, and turn the `## Unreleased` section
-   of `CHANGELOG.md` into `## X.Y.Z - YYYY-MM-DD`.
-2. Commit, then tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
-   The workflow checks that the tag matches `Cargo.toml`, runs the tests and
-   publishes.
+   `release.yml`, environment `release`. (Version 0.1.0 was published by
+   hand: Trusted Publishing can only be configured on a crate that exists.)
+2. On GitHub, in **Settings → Environments**, create the `release`
+   environment, and add required reviewers if every publication must be
+   approved.
+3. The organization secret `PAT_TOKEN` must be available to the repository:
+   the workflow pushes the release commit and the tag with it.

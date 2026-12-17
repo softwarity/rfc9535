@@ -91,6 +91,67 @@ Where the RFC leaves a choice:
   an integer and a double without rounding; a literal beyond the range of
   a double, such as `1e400`, is infinite.
 
+## Differential tests
+
+The `compare` crate of this repository runs generated queries on generated
+documents with `rfc9535`, [`serde_json_path`](https://crates.io/crates/serde_json_path)
+0.7.2 and [`jsonpath-rust`](https://crates.io/crates/jsonpath-rust) 1.0.13,
+the other Rust crates that implement RFC 9535, and compares what they
+accept and select, in order, with normalized paths. CI runs it on every
+push and fails on any difference that is not classified below; each class
+has a minimal witness, checked too. Over 400,000 cases (four seeds, about
+86 % valid queries), `rfc9535` never panicked, and every difference falls
+into one of these classes, in each of which the other crate departs from
+the RFC:
+
+| Crate | Difference | RFC 9535 | Witness |
+|---|---|---|---|
+| both | blanks inside the brackets of a singular query accepted | §2.3.5.1, CTS | `$[?@[ 0 ] == 1]` is invalid |
+| both | `^` and `$` treated as anchors | RFC 9485 §5, CTS | `search(@, '^a')` looks for `^a` |
+| both | patterns that are not I-Regexps accepted (`\d`) | §2.4.6, §2.4.7 | `search(@, '\\d')` is false |
+| serde_json_path | blank space between segments refused | §2.5 `*(S segment)` | `$ ..a` is valid |
+| serde_json_path | ordering of Nothing, arrays, objects, booleans | §2.3.5.2.2, Table 11 | `@.x >= @.y` is true when both are absent; `[2] > [1]` is false |
+| serde_json_path | negative index in a compared singular query | §2.3.3.2 | `@[-1] == 2` is true on `[1, 2]` |
+| jsonpath-rust | ill-typed function expressions accepted | §2.4.3, CTS | `$[?length(@)]`, `length(@.*)` are invalid |
+| jsonpath-rust | blank space after `.` in a compared query | §2.5.1.1 | `@. a == 1` is invalid |
+| jsonpath-rust | `count()` of an empty nodelist | §2.4.5 | `count(@.x) == 0` is true |
+| jsonpath-rust | filter inside an existence test | §2.3.5.2 | `$[?@[?@]]` keeps `[1]` |
+| jsonpath-rust | order of a segment with several selectors | §2.5.1.2, §2.5.2.2, CTS | `$.*[1,0]` on `[[1,2],[3,4]]` is `[2,1,4,3]` |
+
+On the compliance test suite, `serde_json_path` passes 745 of 753 tests and
+`jsonpath-rust` 735 of 753, failing on the classes above.
+
+## Performance
+
+Criterion benchmarks of the `compare` crate (`cargo bench -p rfc9535-compare`),
+on an Apple M5 Max, Rust 1.100, medians; queries are compiled once before
+an evaluation is measured, and every crate selects the same nodes. The small
+document is RFC 9535's Figure 1 (600 bytes), the medium one the same store
+with 1000 books (150 KB).
+
+| | rfc9535 | serde_json_path | jsonpath-rust |
+|---|---|---|---|
+| compile `$.store.book[2].title` | **141 ns** | 586 ns | 2.55 µs |
+| compile `$.store.book[?@.price < 10 && @.category == 'fiction'].title` | **395 ns** | 2.16 µs | 7.19 µs |
+| compile, with `search()` and `length()` | **1.81 µs** | 4.12 µs | 8.11 µs |
+| small: `$.store.book[2].title` | **52 ns** | 147 ns | 614 ns |
+| small: `$.store.book[*].author` | **188 ns** | 454 ns | 1.15 µs |
+| small: `$..price` | **270 ns** | 402 ns | 3.88 µs |
+| small: filter | **277 ns** | 316 ns | 1.27 µs |
+| small: `search()` and `length()` | **403 ns** | 44.8 µs | 16.2 µs |
+| medium: `$.store.book[2].title` | **91 ns** | 992 ns | 1.37 µs |
+| medium: `$.store.book[*].author` | **59.5 µs** | 94.7 µs | 657 µs |
+| medium: `$..price` | **95.7 µs** | 214 µs | 1.22 ms |
+| medium: filter | **43.2 µs** | 51.0 µs | 195 µs |
+| medium: `search()` and `length()` | **62.7 µs** | 9.20 ms | 2.14 ms |
+| medium: does the filter select anything? | **162 ns** (`matches`) | 32.6 µs | 195 µs |
+
+Regular expressions written in the query are compiled with it, once;
+`matches` stops at the first node. Parsing the medium document into a
+`serde_json::Value` takes 375 µs, more than any of these queries: only
+validating it (`serde::de::IgnoredAny`) takes 112 µs. Evaluating straight on
+the bytes could save at most that difference; it is not implemented.
+
 ## Untrusted input
 
 No query and no document makes this crate panic; it has no `unsafe` code

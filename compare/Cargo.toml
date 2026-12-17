@@ -1,0 +1,22 @@
+[package]
+name = "rfc9535-compare"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Differential tests and benchmarks of rfc9535 against other JSONPath crates"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+rfc9535 = { path = ".." }
+serde_json = "1.0.157"
+serde_json_path = "0.7.2"
+jsonpath-rust = "1.0.13"
+regex = "1.13.2"
+
+[dev-dependencies]
+serde = "1.0.230"
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "jsonpath"
+harness = false

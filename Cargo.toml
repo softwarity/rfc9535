@@ -11,7 +11,7 @@ documentation = "https://docs.rs/rfc9535"
 readme = "README.md"
 keywords = ["jsonpath", "rfc9535", "json", "query", "serde_json"]
 categories = ["parser-implementations", "data-structures"]
-exclude = ["/.github", "/.gitmodules", "/docs", "/fuzz", "/tests", "clippy.toml"]
+exclude = ["/.github", "/.gitmodules", "/docs", "/fuzz", "/compare", "/tests", "clippy.toml"]
 
 [dependencies]
 serde_json = "1.0.157"
@@ -29,6 +29,7 @@ regex = { version = "1.13.2", default-features = false, features = [
 ] }
 
 [workspace]
+members = [".", "compare"]
 
 [lints.rust]
 unsafe_code = "forbid"

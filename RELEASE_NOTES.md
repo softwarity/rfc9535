@@ -1,10 +1,19 @@
-# Changelog
+# Release Notes
 
-All notable changes to this crate are documented here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate
-follows [Semantic Versioning](https://semver.org/).
+## NEXT RELEASE
 
-## Unreleased
+### Documentation
+
+- Differential tests against `serde_json_path` and `jsonpath-rust` on
+  generated queries and documents (the `compare` crate, run in CI): every
+  difference is classified and checked against RFC 9535; the summary is in
+  the README.
+- Benchmarks with criterion (compile time, evaluation on a small and a
+  medium document, the selector case) against the same crates.
+- Releases go through `softwarity/release-flow`, publishing with crates.io
+  Trusted Publishing.
+
+## 0.1.0
 
 ### Added
 

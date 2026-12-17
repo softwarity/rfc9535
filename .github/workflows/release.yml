@@ -1,63 +1,93 @@
-# Publishes the crate to crates.io when a version tag (v1.2.3) is pushed,
-# through crates.io Trusted Publishing: GitHub's OIDC token is exchanged for a
-# short-lived crates.io token, so no secret is stored. One-time setup and the
-# first, manual publish are described in CONTRIBUTING.md.
 name: Release
+run-name: ${{ github.actor }} release ${{ github.repository }}
 
+# The bump, the notes, the tag and the GitHub Release are
+# `softwarity/release-flow`'s business, as in the other Softwarity
+# repositories. The crate is published by its `publish` command, which runs
+# once the release commit and tag exist on the runner, before anything is
+# pushed: a refusal from crates.io leaves no tag, no Release and no commit
+# behind. crates.io Trusted Publishing provides the token: GitHub's OIDC
+# token is exchanged for a short-lived crates.io token, no secret is stored.
+# One-time setup in CONTRIBUTING.md.
 on:
-  push:
-    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Version bump'
+        type: choice
+        required: true
+        default: patch
+        options: [patch, minor, major]
 
 permissions:
   contents: read
 
 jobs:
-  publish:
+  test:
     runs-on: ubuntu-latest
-    environment: release
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: true
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --all-targets && cargo test -p rfc9535 --doc
 
-      - name: Check that the tag matches the crate version
-        id: version
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      # The PAT is what the action pushes with, past the branch protection;
+      # fetch-depth: 0 so that the tags, the version's source, are visible.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.PAT_TOKEN }}
+      - uses: dtolnay/rust-toolchain@stable
+
+      # release-flow reads the version from the tags (language: tag); Cargo.toml
+      # must carry the same. Staged, not committed: the action commits the
+      # index as it finds it, so the version lands in the release commit.
+      - name: Put Cargo.toml on the version this release carries
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 \
-            | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "rfc9535"))')
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      # A tag for a version that is already on crates.io (such as the first
-      # release, published by hand) is not an error: there is nothing to do.
-      - name: Skip versions already published
-        id: published
-        run: |
-          status=$(curl -s -o /dev/null -w '%{http_code}' \
-            -A 'softwarity/rfc9535 release workflow' \
-            "https://crates.io/api/v1/crates/rfc9535/${{ steps.version.outputs.version }}")
-          if [ "$status" = 200 ]; then
-            echo "Version ${{ steps.version.outputs.version }} is already on crates.io."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Test
-        if: steps.published.outputs.skip != 'true'
-        run: cargo test -p rfc9535 --lib --tests
+          last=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)
+          next=$(python3 - "$last" "${{ inputs.bump }}" <<'EOF'
+          import sys
+          major, minor, patch = map(int, (sys.argv[1] or "v0.0.0").lstrip("v").split("."))
+          bump = sys.argv[2]
+          print({"major": f"{major + 1}.0.0", "minor": f"{major}.{minor + 1}.0",
+                 "patch": f"{major}.{minor}.{patch + 1}"}[bump])
+          EOF
+          )
+          echo "Releasing $next (after ${last:-nothing})"
+          sed -i "0,/^version = \".*\"/s//version = \"$next\"/" Cargo.toml
+          grep -m1 '^version' Cargo.toml
+          cargo update --workspace --offline
+          git add Cargo.toml Cargo.lock
 
       - uses: rust-lang/crates-io-auth-action@v1
-        if: steps.published.outputs.skip != 'true'
         id: auth
 
-      - name: Publish
-        if: steps.published.outputs.skip != 'true'
-        run: cargo publish -p rfc9535
+      - uses: softwarity/release-flow@v1
+        with:
+          bump: ${{ inputs.bump }}
+          language: tag
+          token: ${{ secrets.PAT_TOKEN }}
+          # A version already on crates.io is not an error: nothing to publish.
+          publish: |
+            status=$(curl -s -o /dev/null -w '%{http_code}' \
+              -A 'softwarity/rfc9535 release workflow' \
+              "https://crates.io/api/v1/crates/rfc9535/$RELEASE_VERSION")
+            if [ "$status" = 200 ]; then
+              echo "rfc9535 $RELEASE_VERSION is already on crates.io."
+            else
+              cargo publish -p rfc9535 --locked
+            fi
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

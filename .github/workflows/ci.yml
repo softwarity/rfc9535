@@ -46,6 +46,21 @@ jobs:
       - run: cargo test -p rfc9535 --lib --tests
       - run: cargo test -p rfc9535 --doc
 
+  differential:
+    name: differential tests against serde_json_path and jsonpath-rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: 300,000 generated cases, every difference classified
+        run: cargo test --release -p rfc9535-compare --test differential -- --nocapture
+        env:
+          DIFF_CASES: '100000'
+          DIFF_SEEDS: '1,2,3'
+
   lint:
     name: clippy, fmt, doc
     runs-on: ubuntu-latest
