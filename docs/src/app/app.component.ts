@@ -1,0 +1,28 @@
+import { Component, CUSTOM_ELEMENTS_SCHEMA } from '@angular/core';
+import { RouterOutlet, RouterLink, RouterLinkActive } from '@angular/router';
+import { MatIconModule } from '@angular/material/icon';
+
+interface DocLink {
+  path: string;
+  label: string;
+  icon: string;
+}
+
+@Component({
+  selector: 'app-root',
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, MatIconModule],
+  schemas: [CUSTOM_ELEMENTS_SCHEMA],
+  templateUrl: './app.component.html',
+  styleUrl: './app.component.scss',
+})
+export class AppComponent {
+  protected readonly links: DocLink[] = [
+    { path: '/', label: 'Overview', icon: 'home' },
+    { path: '/quick-start', label: 'Quick start', icon: 'rocket_launch' },
+    { path: '/jsonpath', label: 'JSONPath', icon: 'account_tree' },
+    { path: '/api', label: 'API', icon: 'code' },
+    { path: '/safety', label: 'Untrusted input', icon: 'shield' },
+    { path: '/conformance', label: 'Conformance', icon: 'fact_check' },
+    { path: '/performance', label: 'Performance', icon: 'speed' },
+  ];
+}

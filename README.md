@@ -10,6 +10,9 @@ JSONPath (RFC 9535) query engine for Rust, over `serde_json`: the whole
 standard, compiled once and evaluated many times, safe on untrusted queries
 and documents.
 
+Documentation: **[softwarity.github.io/rfc9535](https://softwarity.github.io/rfc9535/)**,
+and the API reference on [docs.rs](https://docs.rs/rfc9535).
+
 ```toml
 [dependencies]
 rfc9535 = "0.1"
