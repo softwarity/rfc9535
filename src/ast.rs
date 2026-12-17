@@ -41,7 +41,7 @@ pub(crate) enum Logical {
     Or(Vec<Logical>),
     And(Vec<Logical>),
     Not(Box<Logical>),
-    Compare(CmpOp, Comparable, Comparable),
+    Compare(CmpOp, Operand, Operand),
     /// A query as a test: true if it selects at least one node.
     Exists(Query),
     /// A function returning `LogicalType` (`match`, `search`) as a test.
@@ -58,17 +58,17 @@ pub(crate) enum CmpOp {
     Ge,
 }
 
+/// An operand of a comparison or an argument of a function: a literal, a
+/// query (singular where a value is expected), or a function call.
 #[derive(Debug)]
-pub(crate) enum Comparable {
+pub(crate) enum Operand {
     Literal(Literal),
-    /// A singular query.
     Query(Query),
-    /// A function returning `ValueType`.
     Call(Call),
 }
 
 /// A literal of the query: JSON's primitive values.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub(crate) enum Literal {
     Null,
     Bool(bool),
@@ -134,13 +134,13 @@ impl Func {
 #[derive(Debug)]
 pub(crate) struct Call {
     pub func: Func,
-    pub args: Vec<Arg>,
+    pub args: Vec<Operand>,
     /// For `match` and `search`: their pattern.
     pub pattern: Pattern,
 }
 
 /// The pattern of `match` and `search`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum Pattern {
     /// Not a function with a pattern, or a pattern known only when
     /// evaluating (from the document, or the result of `value`).
@@ -148,14 +148,8 @@ pub(crate) enum Pattern {
     /// A string literal that is not a valid I-Regexp, or too large: the
     /// function is always false.
     Invalid,
-    /// A string literal, compiled with the query.
+    /// A string literal, compiled with the query. Behind an `Arc`: a pattern
+    /// repeated in a query shares one regular expression, and with it one
+    /// cache per thread (a cloned `Regex` would get caches of its own).
     Compiled(Arc<Regex>),
-}
-
-#[derive(Debug)]
-pub(crate) enum Arg {
-    Literal(Literal),
-    /// A query: singular for a `ValueType` parameter, any for `NodesType`.
-    Query(Query),
-    Call(Call),
 }

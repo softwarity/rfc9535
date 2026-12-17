@@ -2,7 +2,7 @@ use core::fmt;
 
 /// The category of an [`Error`].
 ///
-/// The first six are raised by [`JsonPath::compile`](crate::JsonPath::compile),
+/// The first seven are raised by [`JsonPath::compile`](crate::JsonPath::compile),
 /// the last two by evaluation.
 ///
 /// ```
@@ -35,8 +35,13 @@ pub enum ErrorKind {
     /// Filters, parentheses and function calls nest deeper than
     /// [`Limits::max_nesting`](crate::Limits::max_nesting).
     TooDeep,
+    /// The query holds more distinct `match` and `search` patterns than
+    /// [`Limits::max_regexes`](crate::Limits::max_regexes).
+    TooManyRegexes,
     /// The evaluation needed more steps than
-    /// [`Limits::max_steps`](crate::Limits::max_steps).
+    /// [`Limits::max_steps`](crate::Limits::max_steps), or compiled more
+    /// patterns taken from the document than
+    /// [`Limits::max_regexes`](crate::Limits::max_regexes).
     LimitExceeded,
     /// The evaluation reached a node nested deeper in the document than
     /// [`Limits::max_depth`](crate::Limits::max_depth).
@@ -77,6 +82,14 @@ impl Error {
             kind: ErrorKind::LimitExceeded,
             position: None,
             message: "evaluation step limit exceeded".into(),
+        }
+    }
+
+    pub(crate) fn regexes(max: usize) -> Self {
+        Error {
+            kind: ErrorKind::LimitExceeded,
+            position: None,
+            message: format!("evaluation compiled more than {max} regular expressions"),
         }
     }
 

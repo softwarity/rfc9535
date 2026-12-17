@@ -62,7 +62,7 @@ type Row = readonly string[];
     </table>
     <p>
       The type rules of §2.4.3 are checked when compiling: <code>length</code>, <code>count</code> and
-      <code>value</code> must be compared; <code>match</code> and <code>search</code> must not; a
+      <code>value</code> must be compared or passed to another function; <code>match</code> and <code>search</code> must not; a
       value argument must be a literal, a singular query or a function returning a value.
     </p>
 

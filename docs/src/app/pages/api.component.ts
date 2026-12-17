@@ -61,7 +61,7 @@ export class ApiComponent {
         ['ErrorKind::UnknownFunction', 'a function other than the five of the RFC'],
         ['ErrorKind::ArgumentCount', 'a function called with the wrong number of arguments'],
         ['ErrorKind::Type', 'not well-typed (§2.4.3)'],
-        ['ErrorKind::TooLong, TooDeep', 'the query exceeds its length or nesting limit'],
+        ['ErrorKind::TooLong, TooDeep, TooManyRegexes', 'the query exceeds its length, nesting or regular expression limit'],
         ['ErrorKind::LimitExceeded, DocumentTooDeep', 'an evaluation exceeds its step budget or depth limit'],
       ],
     },
@@ -70,7 +70,7 @@ export class ApiComponent {
       rows: [
         ['Limits::default(), Limits::new()', 'safe defaults for a server'],
         ['Limits::unlimited()', 'for trusted queries and documents'],
-        ['with_max_query_length, with_max_nesting, with_max_regex_size', 'compilation bounds'],
+        ['with_max_query_length, with_max_nesting, with_max_regexes, with_max_regex_size', 'compilation bounds (the last two bound patterns read from the document too)'],
         ['with_max_steps, with_max_depth', 'evaluation bounds'],
       ],
     },

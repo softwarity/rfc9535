@@ -7,8 +7,13 @@ run-name: ${{ github.actor }} release ${{ github.repository }}
 # once the release commit and tag exist on the runner, before anything is
 # pushed: a refusal from crates.io leaves no tag, no Release and no commit
 # behind. crates.io Trusted Publishing provides the token: GitHub's OIDC
-# token is exchanged for a short-lived crates.io token, no secret is stored.
-# One-time setup in CONTRIBUTING.md.
+# token is exchanged for a short-lived crates.io token; this workflow uses
+# no stored crates.io token. One-time setup in CONTRIBUTING.md.
+#
+# Every action is pinned by commit. Nothing is compiled in the release job,
+# which holds the PAT and the OIDC permission: the tests and the packaging
+# check run in the `test` job, without secrets, and the crate is published
+# with --no-verify, so no build script of a dependency runs next to them.
 on:
   workflow_dispatch:
     inputs:
@@ -22,72 +27,96 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   test:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --all-targets && cargo test -p rfc9535 --doc
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - run: cargo test --workspace --all-targets --locked && cargo test -p rfc9535 --doc --locked
+      # What `cargo publish` would verify: the packaged crate builds alone.
+      - run: cargo package -p rfc9535 --locked
 
   release:
     needs: test
     runs-on: ubuntu-latest
     environment: release
     permissions:
-      contents: write
+      # The release commit, the tag and the GitHub Release go through the
+      # PAT; the job's own token only reads.
+      contents: read
       id-token: write
     steps:
-      # The PAT is what the action pushes with, past the branch protection;
-      # fetch-depth: 0 so that the tags, the version's source, are visible.
-      - uses: actions/checkout@v7
+      # The PAT is what the action pushes with; fetch-depth: 0 so that the
+      # tags, the version's source, are visible.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           token: ${{ secrets.PAT_TOKEN }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
 
       # release-flow reads the version from the tags (language: tag); Cargo.toml
       # must carry the same. Staged, not committed: the action commits the
       # index as it finds it, so the version lands in the release commit.
       - name: Put Cargo.toml on the version this release carries
+        env:
+          BUMP: ${{ inputs.bump }}
         run: |
           last=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)
-          next=$(python3 - "$last" "${{ inputs.bump }}" <<'EOF'
+          next=$(python3 - "$last" "$BUMP" <<'PY'
           import sys
           major, minor, patch = map(int, (sys.argv[1] or "v0.0.0").lstrip("v").split("."))
-          bump = sys.argv[2]
           print({"major": f"{major + 1}.0.0", "minor": f"{major}.{minor + 1}.0",
-                 "patch": f"{major}.{minor}.{patch + 1}"}[bump])
-          EOF
+                 "patch": f"{major}.{minor}.{patch + 1}"}[sys.argv[2]])
+          PY
           )
           echo "Releasing $next (after ${last:-nothing})"
           sed -i "0,/^version = \".*\"/s//version = \"$next\"/" Cargo.toml
           grep -m1 '^version' Cargo.toml
-          cargo update --workspace --offline
+          # Only the workspace's own entries change in the lockfile.
+          cargo update --workspace
           git add Cargo.toml Cargo.lock
 
-      - uses: rust-lang/crates-io-auth-action@v1
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
 
-      - uses: softwarity/release-flow@v1
+      - uses: softwarity/release-flow@f0b0b4897a59e72e4580b6d3962f9daf919c38af # v1.5.1
         with:
           bump: ${{ inputs.bump }}
           language: tag
           token: ${{ secrets.PAT_TOKEN }}
-          # A version already on crates.io is not an error: nothing to publish.
+          # The version published is the release's; one already on crates.io
+          # is not an error: there is nothing to publish. cargo runs without
+          # the GitHub tokens in its environment.
           publish: |
+            version=$(cargo metadata --no-deps --format-version 1 --locked \
+              | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "rfc9535"))')
+            if [ "$version" != "$RELEASE_VERSION" ]; then
+              echo "::error::Cargo.toml has $version, the release is $RELEASE_VERSION"
+              exit 1
+            fi
             status=$(curl -s -o /dev/null -w '%{http_code}' \
               -A 'softwarity/rfc9535 release workflow' \
               "https://crates.io/api/v1/crates/rfc9535/$RELEASE_VERSION")
             if [ "$status" = 200 ]; then
               echo "rfc9535 $RELEASE_VERSION is already on crates.io."
             else
-              cargo publish -p rfc9535 --locked
+              env -u GH_TOKEN -u GITHUB_TOKEN \
+                -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
+                cargo publish -p rfc9535 --locked --no-verify
             fi
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

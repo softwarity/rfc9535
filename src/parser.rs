@@ -3,10 +3,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use regex::Regex;
-
 use crate::ast::{
-    Arg, Call, CmpOp, Comparable, Func, Literal, Logical, Pattern, Query, Segment, Selector, Type,
+    Call, CmpOp, Func, Literal, Logical, Operand, Pattern, Query, Segment, Selector, Type,
 };
 use crate::error::{Error, ErrorKind};
 use crate::iregexp;
@@ -49,16 +47,9 @@ struct Parser<'s, 'l> {
     depth: u32,
     limits: &'l Limits,
     /// The patterns of `match` and `search` compiled so far, so that a
-    /// pattern repeated in the query is compiled once.
-    regexes: HashMap<(String, bool), Option<Arc<Regex>>>,
-}
-
-/// What may stand where a comparison operand or a function argument is
-/// expected.
-enum Operand {
-    Literal(Literal),
-    Query(Query),
-    Call(Call),
+    /// pattern repeated in the query is compiled once; at most
+    /// [`Limits::max_regexes`] of them.
+    regexes: HashMap<(String, bool), Pattern>,
 }
 
 fn name_first(c: char) -> bool {
@@ -313,11 +304,13 @@ impl Parser<'_, '_> {
 
     /// A string literal, its quote `q` next.
     fn string(&mut self, q: char) -> Result<String, Error> {
+        let open = self.i;
+        let unterminated = || Error::at(ErrorKind::Syntax, open, "unterminated string");
         self.i += 1;
         let mut out = String::new();
         loop {
             let Some(c) = self.peek() else {
-                return Err(self.syntax("unterminated string"));
+                return Err(unterminated());
             };
             match c {
                 c if c == q => {
@@ -327,7 +320,7 @@ impl Parser<'_, '_> {
                 '\\' => {
                     self.i += 1;
                     let Some(e) = self.peek() else {
-                        return Err(self.syntax("unterminated string"));
+                        return Err(unterminated());
                     };
                     let c = match e {
                         'b' => '\u{8}',
@@ -442,8 +435,9 @@ impl Parser<'_, '_> {
     /// negated.
     fn basic(&mut self) -> Result<Logical, Error> {
         if self.eat('!') {
+            // Not a level of nesting of its own: what follows it, a
+            // parenthesized expression or a function call, counts.
             self.blank();
-            self.enter()?;
             let start = self.i;
             let e = if self.peek() == Some('(') {
                 self.paren()?
@@ -451,7 +445,6 @@ impl Parser<'_, '_> {
                 let operand = self.operand()?;
                 negatable(operand, start)?
             };
-            self.leave();
             return Ok(Logical::Not(Box::new(e)));
         }
         if self.peek() == Some('(') {
@@ -650,7 +643,7 @@ impl Parser<'_, '_> {
         &mut self,
         func: Func,
         start: usize,
-        args: Vec<Arg>,
+        args: Vec<Operand>,
         positions: &[usize],
     ) -> Result<Call, Error> {
         let name = func.name();
@@ -669,9 +662,9 @@ impl Parser<'_, '_> {
         }
         for ((arg, param), at) in args.iter().zip(params).zip(positions) {
             let fits = match (param, arg) {
-                (Type::Value, Arg::Literal(_)) | (Type::Nodes, Arg::Query(_)) => true,
-                (Type::Value, Arg::Query(q)) => q.singular,
-                (t, Arg::Call(c)) => c.func.result() == *t,
+                (Type::Value, Operand::Literal(_)) | (Type::Nodes, Operand::Query(_)) => true,
+                (Type::Value, Operand::Query(q)) => q.singular,
+                (t, Operand::Call(c)) => c.func.result() == *t,
                 _ => false,
             };
             if !fits {
@@ -690,11 +683,8 @@ impl Parser<'_, '_> {
             }
         }
         let pattern = match (func, args.get(1)) {
-            (Func::Match | Func::Search, Some(Arg::Literal(Literal::String(p)))) => {
-                match self.regex(p, func == Func::Match) {
-                    Some(re) => Pattern::Compiled(re),
-                    None => Pattern::Invalid,
-                }
+            (Func::Match | Func::Search, Some(Operand::Literal(Literal::String(p)))) => {
+                self.regex(p, func == Func::Match, positions[1])?
             }
             _ => Pattern::Dynamic,
         };
@@ -708,7 +698,7 @@ impl Parser<'_, '_> {
     /// A function argument. A logical expression other than a query or a
     /// function call is grammatical, but no function of RFC 9535 takes a
     /// `LogicalType`, so it is refused as ill-typed.
-    fn argument(&mut self) -> Result<Arg, Error> {
+    fn argument(&mut self) -> Result<Operand, Error> {
         let start = self.i;
         if matches!(self.peek(), Some('!' | '(')) {
             self.or()?;
@@ -718,11 +708,7 @@ impl Parser<'_, '_> {
                 "no function takes a logical expression",
             ));
         }
-        let arg = match self.operand()? {
-            Operand::Literal(l) => Arg::Literal(l),
-            Operand::Query(q) => Arg::Query(q),
-            Operand::Call(c) => Arg::Call(c),
-        };
+        let arg = self.operand()?;
         let save = self.i;
         self.blank();
         if self.op().is_some() || self.eat_str("&&") || self.eat_str("||") {
@@ -736,14 +722,30 @@ impl Parser<'_, '_> {
         Ok(arg)
     }
 
-    fn regex(&mut self, pattern: &str, whole: bool) -> Option<Arc<Regex>> {
+    /// The pattern of `match` (`whole`) or `search`, written at `at`.
+    fn regex(&mut self, pattern: &str, whole: bool, at: usize) -> Result<Pattern, Error> {
         let key = (pattern.to_owned(), whole);
-        if let Some(re) = self.regexes.get(&key) {
-            return re.clone();
+        if let Some(p) = self.regexes.get(&key) {
+            return Ok(p.clone());
         }
-        let re = iregexp::compile(pattern, whole, self.limits.max_regex_size()).map(Arc::new);
-        self.regexes.insert(key, re.clone());
-        re
+        // Each costs up to `max_regex_size` of memory and the time to
+        // compile it: how many a query may hold is bounded.
+        if self.regexes.len() >= self.limits.max_regexes() {
+            return Err(Error::at(
+                ErrorKind::TooManyRegexes,
+                at,
+                format!(
+                    "more than {} distinct regular expressions",
+                    self.limits.max_regexes()
+                ),
+            ));
+        }
+        let p = match iregexp::compile(pattern, whole, self.limits.max_regex_size()) {
+            Some(re) => Pattern::Compiled(Arc::new(re)),
+            None => Pattern::Invalid,
+        };
+        self.regexes.insert(key, p.clone());
+        Ok(p)
     }
 }
 
@@ -780,16 +782,16 @@ fn comparison(
 
 /// An operand of a comparison: a literal, a singular query, or a function
 /// returning a value.
-fn comparable(o: Operand, at: usize) -> Result<Comparable, Error> {
+fn comparable(o: Operand, at: usize) -> Result<Operand, Error> {
     match o {
-        Operand::Literal(l) => Ok(Comparable::Literal(l)),
-        Operand::Query(q) if q.singular => Ok(Comparable::Query(q)),
+        Operand::Literal(_) => Ok(o),
+        Operand::Query(q) if q.singular => Ok(Operand::Query(q)),
         Operand::Query(_) => Err(Error::at(
             ErrorKind::Type,
             at,
             "only a singular query can be compared",
         )),
-        Operand::Call(c) if c.func.result() == Type::Value => Ok(Comparable::Call(c)),
+        Operand::Call(c) if c.func.result() == Type::Value => Ok(Operand::Call(c)),
         Operand::Call(c) => Err(Error::at(
             ErrorKind::Type,
             at,

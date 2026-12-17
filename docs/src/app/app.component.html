@@ -1,4 +1,5 @@
-<main class="main-content">
+<a class="skip-link" href="#content" (click)="skipToContent($event)">Skip to content</a>
+<div class="main-content">
   <div class="card-container">
     <!-- Header -->
     <header class="card-header">
@@ -11,7 +12,7 @@
             <h1>rfc9535</h1>
           </div>
         </div>
-        <nav class="nav-links">
+        <nav class="nav-links" aria-label="Project links">
         <a href="https://github.com/softwarity/rfc9535#readme" target="_blank" rel="noopener" class="nav-button">
           <mat-icon>menu_book</mat-icon>
           README
@@ -62,11 +63,12 @@
     <!-- Layout: sidebar nav + content -->
     <div class="doc-layout">
       <aside class="sidebar">
-        <nav class="side-nav">
+        <nav class="side-nav" aria-label="Documentation">
           @for (link of links; track link.path) {
             <a
               [routerLink]="link.path"
               routerLinkActive="active"
+              ariaCurrentWhenActive="page"
               [routerLinkActiveOptions]="{ exact: link.path === '/' }"
               class="side-link"
             >
@@ -77,16 +79,16 @@
         </nav>
       </aside>
 
-      <section class="content">
+      <main class="content" id="content" tabindex="-1">
         <router-outlet />
-      </section>
+      </main>
     </div>
 
     <!-- Footer -->
     <footer class="card-footer">
-      <img src="https://www.softwarity.io/img/softwarity.svg" alt="Softwarity" class="footer-logo" />
+      <img src="https://www.softwarity.io/img/softwarity.svg" alt="" class="footer-logo" />
       <span>Made by</span>
       <a href="https://www.softwarity.io/" target="_blank" rel="noopener">Softwarity</a>
     </footer>
   </div>
-</main>
+</div>

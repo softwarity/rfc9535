@@ -2,16 +2,60 @@
 
 ## NEXT RELEASE
 
-### Documentation
+### Security
+
+A security audit found that the step budget did not bound all the work of
+an evaluation, nor the memory of a compiled query. With the default limits,
+a query and a document from an attacker could take seconds of CPU per
+evaluation, or a 64 KiB query several gigabytes of memory. Fixed:
+
+- The step budget now counts every piece of work in proportion to its
+  time: each selector applied, each child examined by a descendant segment,
+  each part of a filter's expression, each element of arrays and objects
+  compared deeply (counted before they are set aside), strings compared or
+  measured by their length, the subject of a regular expression byte by
+  byte, and the elements and member names of normalized paths. A step is at
+  most about a hundred nanoseconds: a million steps end within a fraction
+  of a second.
+- A query holds at most `Limits::max_regexes` distinct regular expressions
+  (16 by default; beyond, `ErrorKind::TooManyRegexes`), and an evaluation
+  compiles at most as many patterns taken from the document
+  (`ErrorKind::LimitExceeded`), each costing ten thousand steps.
+- The default `Limits::max_regex_size` goes from 1 MiB to 512 KiB, and the
+  lazy DFA cache of each regular expression is capped at 64 KiB.
+- `Limits::MAX_NESTING` goes from 128 to 64, the default: evaluation at the
+  deepest nesting now fits a 2 MiB stack in unoptimized builds too.
+
+### Fixed
+
+- The depth of the nodes reached by comparing arrays and objects counts from
+  the root, as for every other node, against `Limits::max_depth`.
+- A filter on an empty array or object at the deepest allowed level no
+  longer fails with `DocumentTooDeep`.
+- A negation is no longer a level of nesting of its own: the parentheses or
+  the function call it applies to count.
+- An unterminated string is reported at its opening quote.
+
+### Added
+
+- `Limits::with_max_regexes`, `Limits::max_regexes`,
+  `Limits::DEFAULT_MAX_REGEXES`, `ErrorKind::TooManyRegexes`.
+- `JsonPath` implements `Hash`.
+
+### Tests
 
 - Differential tests against `serde_json_path` and `jsonpath-rust` on
   generated queries and documents (the `compare` crate, run in CI): every
   difference is classified and checked against RFC 9535; the summary is in
   the README.
-- Benchmarks with criterion (compile time, evaluation on a small and a
-  medium document, the selector case) against the same crates.
+- Regression tests for the cases of the security audit.
+- Benchmarks with criterion against the same crates.
+
+### Build
+
 - Releases go through `softwarity/release-flow`, publishing with crates.io
-  Trusted Publishing.
+  Trusted Publishing; every GitHub Action is pinned by commit, and nothing
+  is compiled in the job that holds the publishing credentials.
 
 ## 0.1.0
 

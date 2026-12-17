@@ -22,7 +22,7 @@ pub struct Class {
     pub witness: (&'static str, &'static str, Option<&'static str>),
 }
 
-/// Every class, in the order of the README.
+/// Every class: those of serde_json_path, then those of jsonpath-rust.
 pub const CLASSES: &[Class] = &[
     Class {
         engine: Engine::SerdeJsonPath,
@@ -128,6 +128,9 @@ re!(
     WS_IN_BRACKET,
     r"[@$](?:\.\w+|\[[^\]\s]*\])*\[\s|[@$](?:\.\w+|\[[^\]\s]*\])*\[[^\]\s?]+\s+\]"
 );
+// Blank space just inside a bracket.
+re!(OPEN_BLANK, r"\[\s+");
+re!(CLOSE_BLANK, r"\s+\]");
 // Blank space before a segment.
 re!(BLANK_BEFORE_SEGMENT, r"[\]\w$*'\x22]\s+(\.|\[)");
 // `length(...)` alone as a test.
@@ -203,8 +206,8 @@ fn invalid_pattern(query: &str) -> bool {
 /// most likely first. Empty: unexplained.
 pub fn classify(engine: Engine, kind: &str, query: &str) -> Vec<&'static str> {
     let ours_accepts_without_blanks = || {
-        let stripped = Regex::new(r"\[\s+").unwrap().replace_all(query, "[");
-        let stripped = Regex::new(r"\s+\]").unwrap().replace_all(&stripped, "]");
+        let stripped = OPEN_BLANK.replace_all(query, "[");
+        let stripped = CLOSE_BLANK.replace_all(&stripped, "]");
         rfc9535::JsonPath::compile(&stripped).is_ok()
     };
     let candidates: Vec<(usize, bool)> = match (engine, kind) {

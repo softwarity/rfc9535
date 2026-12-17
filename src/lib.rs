@@ -33,10 +33,16 @@
 //! Queries and documents may come from untrusted sources. Compiling never
 //! accepts an invalid query and reports the byte position of the problem;
 //! no query and no document makes this crate panic. [`Limits`] bound the
-//! length and nesting of a query, the size of its regular expressions, and
-//! for each evaluation the number of steps and the depth of the document
-//! reached, with defaults safe for a server. Regular expressions written in
-//! the query are compiled once, with the query.
+//! length and nesting of a query, the number and size of its regular
+//! expressions, and for each evaluation a budget of steps, which counts
+//! every piece of work in proportion to its time, and the depth of the
+//! document reached. The defaults are safe for a server: whatever the query
+//! and the document, an evaluation ends within a fraction of a second, and
+//! a compiled query holds a few megabytes at most. Regular expressions
+//! written in the query are compiled once, with the query.
+//!
+//! An evaluation stopped by a limit is an error, not an empty nodelist: a
+//! selector should treat it as no match, and log it.
 //!
 //! # Conformance notes
 //!
@@ -49,7 +55,7 @@
 //! - **Invalid I-Regexp.** A pattern that is not an I-Regexp makes `match`
 //!   and `search` false, as RFC 9535 §2.4.6 and §2.4.7 require; so does a
 //!   pattern whose compiled program exceeds [`Limits::max_regex_size`], or
-//!   that nests more than 250 groups.
+//!   that nests groups and repetitions more than 250 levels deep.
 //!
 //! [RFC 9535]: https://www.rfc-editor.org/rfc/rfc9535
 //! [RFC 9485]: https://www.rfc-editor.org/rfc/rfc9485
@@ -263,7 +269,7 @@ impl JsonPath {
         let mut eval = Eval::new(doc, self.limits, true);
         let root = eval.root();
         let nodes = eval.nodes(&self.inner.query, root, usize::MAX)?;
-        Ok(eval.located(nodes))
+        eval.located(nodes)
     }
 
     /// True if the query selects at least one node from `doc`: the selector
@@ -311,6 +317,13 @@ impl PartialEq for JsonPath {
 }
 
 impl Eq for JsonPath {}
+
+impl core::hash::Hash for JsonPath {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.inner.source.hash(state);
+        self.limits.hash(state);
+    }
+}
 
 impl FromStr for JsonPath {
     type Err = Error;

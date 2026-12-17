@@ -100,10 +100,10 @@ The `compare` crate of this repository runs generated queries on generated
 documents with `rfc9535`, [`serde_json_path`](https://crates.io/crates/serde_json_path)
 0.7.2 and [`jsonpath-rust`](https://crates.io/crates/jsonpath-rust) 1.0.13,
 the other Rust crates that implement RFC 9535, and compares what they
-accept and select, in order, with normalized paths. CI runs it on every
-push and fails on any difference that is not classified below; each class
-has a minimal witness, checked too. Over 400,000 cases (four seeds, about
-86 % valid queries), `rfc9535` never panicked, and every difference falls
+accept and select, in order, with normalized paths. CI runs 300,000
+cases on every push and fails on any difference that is not classified
+below; each class has a minimal witness, checked too. Over 400,000 cases
+run locally (four seeds, about 86 % valid queries), `rfc9535` never panicked, and every difference falls
 into one of these classes, in each of which the other crate departs from
 the RFC:
 
@@ -159,23 +159,33 @@ the bytes could save at most that difference; it is not implemented.
 
 No query and no document makes this crate panic; it has no `unsafe` code
 (`#![forbid(unsafe_code)]`) and is fuzzed. Everything is bounded by
-`Limits`, with defaults safe for a server:
+`Limits`, with defaults safe for a server: whatever the query and the
+document, an evaluation ends within a fraction of a second, and a compiled
+query holds a few megabytes at most.
 
 | Limit | Default | When exceeded |
 |---|---|---|
 | query length | 64 KiB | `ErrorKind::TooLong` at compile time |
-| nesting of filters, parentheses, function calls | 64 (at most 128) | `ErrorKind::TooDeep` at compile time |
-| compiled regular expression | 1 MiB each | the pattern counts as invalid: `match`/`search` are false |
+| nesting of filters, parentheses, function calls | 64, the most | `ErrorKind::TooDeep` at compile time |
+| distinct regular expressions | 16 per query, 16 per evaluation from the document | `ErrorKind::TooManyRegexes` at compile time, `LimitExceeded` when evaluating |
+| compiled regular expression | 512 KiB each | the pattern counts as invalid: `match`/`search` are false |
 | evaluation steps | 1,000,000 | `ErrorKind::LimitExceeded` |
 | document depth reached | 512 | `ErrorKind::DocumentTooDeep` |
 
-A step is a node added to a nodelist, a node visited by a descendant
-segment, a filter test, a pair of values compared inside arrays or objects,
-or a thousand for a regular expression compiled during evaluation.
-Regular expressions written in the query are compiled once, with the query,
-and shared by its clones; patterns taken from the document are compiled
-once per evaluation. Evaluation recurses only on the nesting of filters,
-never on the length of the query or the depth of the document.
+The step budget counts every piece of work in proportion to its time, so
+that a step is at most about a hundred nanoseconds: a selector applied, a
+node added to a nodelist, a child examined by a descendant segment, each
+part of a filter's expression, each element of arrays and objects compared
+deeply, 64 bytes of a string compared or measured, a byte of a string
+matched by a regular expression, the elements and member names of
+normalized paths, and ten thousand for a regular expression compiled from
+the document. The lazy DFA of each regular expression keeps at most 64 KiB
+of cache. Evaluation recurses only on the nesting of filters, parentheses
+and function calls, never on the length of the query or the depth of the
+document, and fits a 2 MiB thread stack.
+
+An evaluation stopped by a limit returns an error, not an empty nodelist:
+a selector should treat it as no match, and log it.
 
 ## Dependencies
 

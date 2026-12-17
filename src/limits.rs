@@ -1,18 +1,35 @@
 /// Bounds on the work a query may cause, for queries and documents from
 /// untrusted sources.
 ///
-/// Three bound compilation: the length of the query, how deep its filters,
-/// parentheses and function calls nest, and the size of each compiled
-/// regular expression. Two bound each evaluation: the number of steps and
-/// the depth of the document reached.
+/// Four bound compilation: the length of the query, how deep its filters,
+/// parentheses and function calls nest, how many distinct regular
+/// expressions it holds, and the size of each. Evaluation is bounded by a
+/// budget of steps and by the depth of the document it reaches; the size of
+/// regular expressions and their number also bound the patterns an
+/// evaluation takes from the document.
 ///
-/// A step is one node added to a nodelist, one node visited by a
-/// descendant segment, one filter test, one pair of values compared inside
-/// arrays and objects, and a thousand for a regular expression compiled
-/// during evaluation (a pattern taken from the document). The default budget
-/// of a million steps takes a few milliseconds and is far beyond what a
-/// selector needs; it stops queries such as `$..[?$..[?$..*]]` from running
-/// for hours on a large document.
+/// # Steps
+///
+/// A step is about a hundred nanoseconds of work at most, so that the
+/// default budget of a million steps stops any evaluation within a fraction
+/// of a second, whatever the query and the document, while selectors on
+/// ordinary messages use a few hundred or thousand steps. Each of these
+/// costs one step:
+///
+/// - a selector applied to a node, a node added to a nodelist, a child
+///   examined by a descendant segment, a segment of a singular query;
+/// - a filter test, and each part of its logical expression;
+/// - a pair of values compared inside arrays or objects, an element or a
+///   member of the arrays and objects compared;
+/// - 64 bytes of a string compared, or whose characters `length` counts;
+/// - a byte of a string a regular expression is matched against;
+/// - an element, or 8 bytes of a member name, of a normalized path built
+///   by [`JsonPath::query_located`](crate::JsonPath::query_located).
+///
+/// A regular expression compiled during evaluation, from a pattern taken
+/// from the document, costs ten thousand.
+///
+/// # Changing the limits
 ///
 /// The limits are given to [`JsonPath::compile_with`](crate::JsonPath::compile_with)
 /// and kept with the compiled query, which applies the evaluation bounds on
@@ -34,6 +51,7 @@
 pub struct Limits {
     max_query_length: usize,
     max_nesting: u32,
+    max_regexes: usize,
     max_regex_size: usize,
     max_depth: usize,
     max_steps: u64,
@@ -42,16 +60,20 @@ pub struct Limits {
 impl Limits {
     /// The default longest query, in bytes: 64 KiB.
     pub const DEFAULT_MAX_QUERY_LENGTH: usize = 64 * 1024;
-    /// The default deepest nesting of filters, parentheses and function
-    /// calls in a query.
+    /// The default, and highest, nesting of filters, parentheses and
+    /// function calls in a query.
     pub const DEFAULT_MAX_NESTING: u32 = 64;
     /// The highest nesting accepted, whatever [`with_max_nesting`](Self::with_max_nesting)
     /// asks: compilation and evaluation recurse on nesting, and this keeps
     /// them within a 2 MiB thread stack even in unoptimized builds.
-    pub const MAX_NESTING: u32 = 128;
+    pub const MAX_NESTING: u32 = 64;
+    /// The default number of distinct regular expressions: patterns written
+    /// in a query, and patterns an evaluation takes from the document.
+    pub const DEFAULT_MAX_REGEXES: usize = 16;
     /// The default largest compiled regular expression, in bytes of its
-    /// program: 1 MiB.
-    pub const DEFAULT_MAX_REGEX_SIZE: usize = 1024 * 1024;
+    /// program: 512 KiB. A Unicode category such as `\p{L}` takes about
+    /// 43 KiB; most ASCII patterns take less than 4 KiB.
+    pub const DEFAULT_MAX_REGEX_SIZE: usize = 512 * 1024;
     /// The default deepest node of a document an evaluation reaches.
     pub const DEFAULT_MAX_DEPTH: usize = 512;
     /// The default step budget of one evaluation.
@@ -68,6 +90,7 @@ impl Limits {
         Limits {
             max_query_length: Self::DEFAULT_MAX_QUERY_LENGTH,
             max_nesting: Self::DEFAULT_MAX_NESTING,
+            max_regexes: Self::DEFAULT_MAX_REGEXES,
             max_regex_size: Self::DEFAULT_MAX_REGEX_SIZE,
             max_depth: Self::DEFAULT_MAX_DEPTH,
             max_steps: Self::DEFAULT_MAX_STEPS,
@@ -75,7 +98,7 @@ impl Limits {
     }
 
     /// No limit at all, except [`MAX_NESTING`](Self::MAX_NESTING): for
-    /// queries and documents from trusted sources.
+    /// queries and documents from trusted sources only.
     ///
     /// ```
     /// # use rfc9535::Limits;
@@ -86,6 +109,7 @@ impl Limits {
         Limits {
             max_query_length: usize::MAX,
             max_nesting: Self::MAX_NESTING,
+            max_regexes: usize::MAX,
             max_regex_size: usize::MAX,
             max_depth: usize::MAX,
             max_steps: u64::MAX,
@@ -108,14 +132,17 @@ impl Limits {
     }
 
     /// Sets the deepest nesting of filters, parentheses and function calls,
-    /// at most [`MAX_NESTING`](Self::MAX_NESTING).
+    /// at most [`MAX_NESTING`](Self::MAX_NESTING). A negation counts as the
+    /// parentheses or the call it applies to.
     ///
     /// ```
     /// # use rfc9535::{ErrorKind, JsonPath, Limits};
     /// let limits = Limits::default().with_max_nesting(2);
     /// assert!(JsonPath::compile_with("$[?@[?@ > 1]]", limits).is_ok());
+    /// assert!(JsonPath::compile_with("$[?!(@.a)]", limits).is_ok());
     /// let err = JsonPath::compile_with("$[?@[?@[?@ > 1]]]", limits).unwrap_err();
     /// assert_eq!(err.kind(), ErrorKind::TooDeep);
+    /// assert_eq!(Limits::default().with_max_nesting(1000).max_nesting(), Limits::MAX_NESTING);
     /// ```
     #[must_use]
     pub const fn with_max_nesting(mut self, depth: u32) -> Self {
@@ -127,9 +154,29 @@ impl Limits {
         self
     }
 
+    /// Sets how many distinct regular expressions a query may hold, and how
+    /// many patterns taken from the document an evaluation may compile.
+    ///
+    /// ```
+    /// # use rfc9535::{ErrorKind, JsonPath, Limits};
+    /// let limits = Limits::default().with_max_regexes(1);
+    /// // The same pattern twice is compiled once.
+    /// assert!(JsonPath::compile_with("$[?match(@, 'a') || match(@, 'a')]", limits).is_ok());
+    /// let err = JsonPath::compile_with("$[?match(@, 'a') || match(@, 'b')]", limits).unwrap_err();
+    /// assert_eq!(err.kind(), ErrorKind::TooManyRegexes);
+    /// ```
+    #[must_use]
+    pub const fn with_max_regexes(mut self, regexes: usize) -> Self {
+        self.max_regexes = regexes;
+        self
+    }
+
     /// Sets the largest compiled regular expression, in bytes of its
-    /// program. A pattern beyond it is treated as an invalid I-Regexp:
-    /// `match` and `search` are false.
+    /// program, for the patterns written in the query and those taken from
+    /// the document. A pattern beyond it is treated as an invalid I-Regexp:
+    /// `match` and `search` are false. Patterns written in the query keep
+    /// the size they were compiled with, whatever
+    /// [`JsonPath::with_limits`](crate::JsonPath::with_limits) sets.
     ///
     /// ```
     /// # use rfc9535::{JsonPath, Limits};
@@ -147,7 +194,8 @@ impl Limits {
     }
 
     /// Sets the deepest node an evaluation may reach, the root being at
-    /// depth 0.
+    /// depth 0: through segments, filters and comparisons of arrays and
+    /// objects alike.
     ///
     /// ```
     /// # use rfc9535::{ErrorKind, JsonPath, Limits};
@@ -196,11 +244,22 @@ impl Limits {
         self.max_nesting
     }
 
+    /// How many distinct regular expressions a query holds, and an
+    /// evaluation compiles, at most.
+    ///
+    /// ```
+    /// # use rfc9535::Limits;
+    /// assert_eq!(Limits::default().max_regexes(), 16);
+    /// ```
+    pub const fn max_regexes(&self) -> usize {
+        self.max_regexes
+    }
+
     /// The largest compiled regular expression, in bytes.
     ///
     /// ```
     /// # use rfc9535::Limits;
-    /// assert_eq!(Limits::default().max_regex_size(), 1024 * 1024);
+    /// assert_eq!(Limits::default().max_regex_size(), 512 * 1024);
     /// ```
     pub const fn max_regex_size(&self) -> usize {
         self.max_regex_size

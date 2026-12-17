@@ -16,6 +16,12 @@ interface DocLink {
   styleUrl: './app.component.scss',
 })
 export class AppComponent {
+  /** Moves the focus to the page's content (the router owns the URL's hash). */
+  protected skipToContent(event: Event): void {
+    event.preventDefault();
+    document.getElementById('content')?.focus();
+  }
+
   protected readonly links: DocLink[] = [
     { path: '/', label: 'Overview', icon: 'home' },
     { path: '/quick-start', label: 'Quick start', icon: 'rocket_launch' },

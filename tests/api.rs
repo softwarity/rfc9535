@@ -424,3 +424,154 @@ fn display_and_equality() {
     assert_eq!(a, "$.a".parse().unwrap());
     assert_ne!(a, a.with_limits(Limits::unlimited()));
 }
+
+/// The evaluation steps of the security audit's denial-of-service cases:
+/// each stops on the budget, quickly, instead of running for seconds.
+#[test]
+fn work_is_counted_in_steps() {
+    let limited = |q: &str, doc: &Value| {
+        let start = std::time::Instant::now();
+        let err = JsonPath::compile(q).unwrap().query(doc).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::LimitExceeded, "{q}");
+        assert!(
+            start.elapsed().as_secs() < 2,
+            "{q} took {:?}",
+            start.elapsed()
+        );
+    };
+    // Every child examined by a descendant segment, per item: quadratic.
+    let zeros = Value::Array(vec![json!(0); 20_000]);
+    limited("$[?$..a]", &zeros);
+    // Every part of a logical expression.
+    let wide = format!("$[?{}@ == 2]", "@ == 1 || ".repeat(2000));
+    limited(&wide, &zeros);
+    // Strings compared, counted, matched, by their length.
+    let long = json!({"s": "a".repeat(1 << 20), "t": "a".repeat(1 << 20), "a": vec![0; 1000]});
+    limited("$.a[?length($.s) > 0]", &long);
+    limited("$.a[?$.s == $.t]", &long);
+    limited("$.a[?search($.s, 'b')]", &long);
+    // Deep equality, element by element.
+    let arrays = json!({"x": vec![0; 100_000], "y": vec![0; 100_000], "a": vec![0; 100]});
+    limited("$.a[?$.x == $.y]", &arrays);
+    // Normalized paths, by their length.
+    let mut key = serde_json::Map::new();
+    key.insert("k".repeat(100_000), Value::Array(vec![json!(0); 1000]));
+    let err = JsonPath::compile("$.*.*")
+        .unwrap()
+        .query_located(&Value::Object(key))
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::LimitExceeded);
+}
+
+#[test]
+fn regular_expressions_are_bounded() {
+    // Distinct patterns in a query.
+    let many = (0..17)
+        .map(|i| format!("match(@, 'a{i}')"))
+        .collect::<Vec<_>>()
+        .join(" || ");
+    let err = JsonPath::compile(&format!("$[?{many}]")).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::TooManyRegexes);
+    assert!(err.position().is_some());
+    let sixteen = (0..16)
+        .map(|i| format!("match(@, 'a{i}')"))
+        .collect::<Vec<_>>()
+        .join(" || ");
+    assert!(JsonPath::compile(&format!("$[?{sixteen}]")).is_ok());
+    // Patterns taken from the document, per evaluation.
+    let doc = Value::Array(
+        (0..20)
+            .map(|i| json!({"s": "a", "p": format!("a{{{i}}}")}))
+            .collect(),
+    );
+    let path = JsonPath::compile("$[?match(@.s, @.p)]").unwrap();
+    let err = path.query(&doc).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::LimitExceeded);
+    // The same pattern again is compiled once.
+    let same = Value::Array(vec![json!({"s": "a", "p": "a"}); 100]);
+    assert_eq!(path.query(&same).unwrap().len(), 100);
+    // A pattern too large for the size limit is false.
+    let doc = json!(["a"]);
+    assert_eq!(
+        JsonPath::compile("$[?match(@, '\\\\p{L}{1000}')]")
+            .unwrap()
+            .query(&doc)
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn deep_equality() {
+    let doc = json!({
+        "a": [1, 2], "b": [1], "c": {"x": 1}, "d": {"y": 1}, "e": {"x": 1},
+        "f": [[1, {"x": [2]}]], "g": [[1, {"x": [3]}]], "h": [[1, {"x": [2]}]],
+        "i": [[1, {"x": [2, 3]}]], "j": {"x": {"y": 1}}, "k": {"x": {"z": 1}}
+    });
+    let eq = |a: &str, b: &str| {
+        JsonPath::compile(&format!("$[?$.{a} == $.{b}]"))
+            .unwrap()
+            .matches(&doc)
+            .unwrap()
+    };
+    assert!(!eq("a", "b"));
+    assert!(!eq("c", "d"));
+    assert!(eq("c", "e"));
+    assert!(!eq("f", "g"));
+    assert!(eq("f", "h"));
+    assert!(!eq("f", "i"));
+    assert!(!eq("j", "k"));
+    assert!(!eq("a", "c"));
+    // The depth reached through a comparison counts from the root.
+    let doc = json!({"a": {"b": [[1]]}});
+    let path =
+        JsonPath::compile_with("$[?@.b == @.b]", Limits::default().with_max_depth(3)).unwrap();
+    assert_eq!(
+        path.query(&doc).unwrap_err().kind(),
+        ErrorKind::DocumentTooDeep
+    );
+    let path =
+        JsonPath::compile_with("$[?@.b == @.b]", Limits::default().with_max_depth(4)).unwrap();
+    assert_eq!(path.query(&doc).unwrap().len(), 1);
+}
+
+#[test]
+fn depth_is_checked_alike() {
+    // An empty array at the deepest level: no child is reached.
+    let doc = json!({"a": []});
+    let limits = Limits::default().with_max_depth(1);
+    for q in ["$.a[*]", "$.a..*", "$.a[?@]", "$.a[0]"] {
+        let path = JsonPath::compile_with(q, limits).unwrap();
+        assert_eq!(path.query(&doc).unwrap().len(), 0, "{q}");
+    }
+}
+
+#[test]
+fn absolute_nested_filters_stay_on_the_stack() {
+    // Absolute queries in filters evaluate at every level, whatever the
+    // document: the deepest recursion of evaluation.
+    small_stack(|| {
+        let n = Limits::MAX_NESTING as usize;
+        let q = format!("${}{}", "[?$".repeat(n), " && @ || @]".repeat(n));
+        let path = JsonPath::compile_with(&q, Limits::unlimited()).unwrap();
+        assert!(path.query(&json!([1])).is_ok());
+        let q = format!("${}{}", "[?count($".repeat(n / 2), ") > 0]".repeat(n / 2));
+        let path = JsonPath::compile_with(&q, Limits::unlimited()).unwrap();
+        assert!(path.query(&json!([1])).is_ok());
+    });
+}
+
+#[test]
+fn error_positions() {
+    for (q, kind, at) in [
+        ("$[?@.a == 'x]", ErrorKind::Syntax, 10),
+        ("$['a\\", ErrorKind::Syntax, 2),
+        ("$[?!(@.a)]", ErrorKind::Syntax, usize::MAX),
+    ] {
+        match JsonPath::compile(q) {
+            Ok(_) => assert_eq!(at, usize::MAX, "{q} compiled"),
+            Err(e) => assert_eq!((e.kind(), e.position()), (kind, Some(at)), "{q}: {e}"),
+        }
+    }
+}

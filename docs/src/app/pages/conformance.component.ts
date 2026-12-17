@@ -34,7 +34,7 @@ type Row = readonly string[];
       Generated queries (valid ones, ill-typed ones and random edits) run on generated documents with
       the three crates; their acceptance, nodelists, order and normalized paths are compared. Every
       difference must fall into a class checked against the RFC, each with a minimal witness, or the
-      test fails. Over 400,000 cases (about 86&nbsp;% valid queries), <code>rfc9535</code> never
+      test fails: 300,000 cases on every push. Over 400,000 cases run locally (about 86&nbsp;% valid queries), <code>rfc9535</code> never
       panicked, and in every class below the other crate departs from the RFC.
     </p>
     <table>

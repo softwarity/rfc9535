@@ -3,3 +3,9 @@
 /fuzz/corpus
 /fuzz/artifacts
 /fuzz/coverage
+.DS_Store
+.env
+.env.*
+*.profraw
+*.profdata
+/.cargo/credentials*

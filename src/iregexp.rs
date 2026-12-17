@@ -13,9 +13,20 @@ use core::fmt::Write as _;
 
 use regex::{Regex, RegexBuilder};
 
+/// The largest cache of the lazy DFA of one regular expression, in bytes:
+/// `regex` keeps one per regular expression and per thread that uses it, and
+/// a pattern such as `[ab]*a[ab]{20}c` fills any cache. Beyond it, `regex`
+/// falls back to its other engines, slower but in bounded memory.
+const DFA_CACHE: usize = 64 * 1024;
+/// The deepest nesting of groups and repetitions: `regex`'s own default,
+/// set here so that it does not change with it. Its compiler recurses on
+/// nesting.
+pub(crate) const NEST_LIMIT: u32 = 250;
+
 /// The regular expression of an I-Regexp: anchored at both ends for
 /// `match`, unanchored for `search`. `None` if `pattern` is not a valid
-/// I-Regexp, or if its program would be larger than `size_limit` bytes.
+/// I-Regexp, if its program would be larger than `size_limit` bytes, or if
+/// it nests deeper than [`NEST_LIMIT`].
 pub(crate) fn compile(pattern: &str, whole: bool, size_limit: usize) -> Option<Regex> {
     let translated = translate(pattern)?;
     let re = if whole {
@@ -25,9 +36,8 @@ pub(crate) fn compile(pattern: &str, whole: bool, size_limit: usize) -> Option<R
     };
     RegexBuilder::new(&re)
         .size_limit(size_limit)
-        .dfa_size_limit(size_limit.min(10 * (1 << 20)))
-        // `regex`'s default nesting limit (250 groups) stays: its compiler
-        // recurses on nested groups.
+        .dfa_size_limit(size_limit.min(DFA_CACHE))
+        .nest_limit(NEST_LIMIT)
         .build()
         .ok()
 }
@@ -363,6 +373,14 @@ mod tests {
         ] {
             assert!(translate(p).is_none(), "{p:?} accepted");
         }
+    }
+
+    #[test]
+    fn refuses_bad_ranges() {
+        for p in ["[a-[]", "[a-]]", r"[a-\p{L}]", "[a-", r"[a-\P{L}]"] {
+            assert!(translate(p).is_none(), "{p:?} accepted");
+        }
+        assert!(translate(r"[\[-\]]").is_some());
     }
 
     #[test]

@@ -24,7 +24,8 @@ impl Num {
         }
     }
 
-    pub fn cmp(self, other: Num) -> Option<Ordering> {
+    /// How `self` compares with `other`; `None` with NaN.
+    pub fn compare(self, other: Num) -> Option<Ordering> {
         match (self, other) {
             (Num::Int(a), Num::Int(b)) => Some(a.cmp(&b)),
             (Num::Float(a), Num::Float(b)) => a.partial_cmp(&b),
@@ -67,25 +68,31 @@ mod tests {
         let big = (1_i128 << 53) + 1;
         // As doubles, both are 2^53.
         assert_eq!(
-            Num::Int(big).cmp(Num::Float(9_007_199_254_740_992.0)),
+            Num::Int(big).compare(Num::Float(9_007_199_254_740_992.0)),
             Some(Ordering::Greater)
         );
-        assert_eq!(Num::Int(1).cmp(Num::Float(1.0)), Some(Ordering::Equal));
-        assert_eq!(Num::Int(1).cmp(Num::Float(1.5)), Some(Ordering::Less));
-        assert_eq!(Num::Int(-1).cmp(Num::Float(-1.5)), Some(Ordering::Greater));
-        assert_eq!(Num::Float(1.5).cmp(Num::Int(1)), Some(Ordering::Greater));
-        assert_eq!(Num::Int(0).cmp(Num::Float(-0.0)), Some(Ordering::Equal));
+        assert_eq!(Num::Int(1).compare(Num::Float(1.0)), Some(Ordering::Equal));
+        assert_eq!(Num::Int(1).compare(Num::Float(1.5)), Some(Ordering::Less));
         assert_eq!(
-            Num::Int(i128::MAX).cmp(Num::Float(f64::INFINITY)),
+            Num::Int(-1).compare(Num::Float(-1.5)),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            Num::Float(1.5).compare(Num::Int(1)),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(Num::Int(0).compare(Num::Float(-0.0)), Some(Ordering::Equal));
+        assert_eq!(
+            Num::Int(i128::MAX).compare(Num::Float(f64::INFINITY)),
             Some(Ordering::Less)
         );
         assert_eq!(
-            Num::Int(i128::MIN).cmp(Num::Float(f64::NEG_INFINITY)),
+            Num::Int(i128::MIN).compare(Num::Float(f64::NEG_INFINITY)),
             Some(Ordering::Greater)
         );
-        assert_eq!(Num::Int(1).cmp(Num::Float(f64::NAN)), None);
+        assert_eq!(Num::Int(1).compare(Num::Float(f64::NAN)), None);
         assert_eq!(
-            Num::of(&Number::from(u64::MAX)).cmp(Num::of(&Number::from(-1))),
+            Num::of(&Number::from(u64::MAX)).compare(Num::of(&Number::from(-1))),
             Some(Ordering::Greater)
         );
     }
