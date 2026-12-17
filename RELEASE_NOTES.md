@@ -44,7 +44,9 @@ evaluation, or a 64 KiB query several gigabytes of memory. Fixed:
   on a message not parsed otherwise, 5 to 7 times faster than parsing then
   matching when the query reads a few fields. Same answers as `matches` on
   valid JSON; `ErrorKind::InvalidJson` when the part read is not JSON. The
-  README and the documentation site say when to use which mode.
+  README and the documentation site say when to use which mode, and
+  `JsonPath::prefers_raw` tells whether a query suits it: no descendant
+  segment, no query from the root inside a filter.
 - `Limits::with_max_regexes`, `Limits::max_regexes`,
   `Limits::DEFAULT_MAX_REGEXES`, `ErrorKind::TooManyRegexes`.
 - `JsonPath` implements `Hash`.

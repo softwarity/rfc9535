@@ -103,6 +103,9 @@ use crate::eval::{Eval, located_nodes};
 struct Inner {
     source: Box<str>,
     query: Query,
+    /// Whether the query reads JSON text well ([`JsonPath::prefers_raw`]).
+    #[cfg(feature = "raw")]
+    prefers_raw: bool,
 }
 
 /// A compiled JSONPath query.
@@ -175,6 +178,8 @@ impl JsonPath {
         Ok(JsonPath {
             inner: Arc::new(Inner {
                 source: query.into(),
+                #[cfg(feature = "raw")]
+                prefers_raw: parsed.reads_text_well(false),
                 query: parsed,
             }),
             limits,
@@ -221,6 +226,42 @@ impl JsonPath {
     /// ```
     pub fn source(&self) -> &str {
         &self.inner.source
+    }
+
+    /// True if [`matches_slice`](Self::matches_slice) suits this query: it
+    /// has no descendant segment (`..`) and no query from the root (`$`)
+    /// inside a filter. Computed when the query is compiled. Requires the
+    /// `raw` feature.
+    ///
+    /// The others read the text again and again: a descendant segment
+    /// reads each subtree once per level above it, and a root query inside
+    /// a filter reads the text from the start for each element. Measured on
+    /// a 100 KB message, against parsing then [`matches`](Self::matches):
+    ///
+    /// | Query | `matches_slice` | parse, `matches` |
+    /// |---|---|---|
+    /// | `$[?@.type == 'order']` (a field near the start) | 49 µs | 350 µs |
+    /// | `$.items[?@.qty > 1000]` (every element read) | 215 µs | 372 µs |
+    /// | `$..[?@.sku == 'none']` (descendants) | 850 µs | 470 µs |
+    /// | `$.items[?@.qty > $.total]` (the root, for each element) | 73 ms, beyond the default step budget | 540 µs |
+    ///
+    /// A rule for a selector on a message not parsed otherwise: above
+    /// about 1 KB, use `matches_slice` when at most about six selectors
+    /// apply and all of them prefer it; otherwise parse once and use
+    /// [`matches`](Self::matches) for each.
+    ///
+    /// ```
+    /// # use rfc9535::JsonPath;
+    /// assert!(JsonPath::compile("$.header[?@.priority > 5].type")?.prefers_raw());
+    /// assert!(JsonPath::compile("$[?@.type == 'order' && count(@.items[*]) > 2]")?.prefers_raw());
+    /// assert!(!JsonPath::compile("$..sku")?.prefers_raw());
+    /// assert!(!JsonPath::compile("$.items[?@.qty > $.limit]")?.prefers_raw());
+    /// assert!(!JsonPath::compile("$[?@..sku]")?.prefers_raw());
+    /// # Ok::<(), rfc9535::Error>(())
+    /// ```
+    #[cfg(feature = "raw")]
+    pub fn prefers_raw(&self) -> bool {
+        self.inner.prefers_raw
     }
 
     /// True if the query is a singular query (RFC 9535 §2.3.5.1): names and

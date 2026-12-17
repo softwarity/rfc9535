@@ -41,6 +41,7 @@ export class ApiComponent {
         ['query_located(&Value) -> Result<Vec<LocatedNode>, Error>', 'the nodelist with the normalized path of each node'],
         ['matches(&Value) -> Result<bool, Error>', 'true if the nodelist is not empty; stops at the first node'],
         ['matches_slice(&[u8]) -> Result<bool, Error>', 'the same on JSON text, without parsing it (raw feature; see Two modes)'],
+        ['prefers_raw() -> bool', 'whether the query suits matches_slice: no .., no $ inside a filter (raw feature)'],
         ['with_limits(Limits) -> JsonPath', 'the same compiled query, evaluated with other limits'],
         ['limits(), source(), is_singular()', 'its limits, its text, whether it is a singular query'],
         ['FromStr, Display, Debug, Clone, Eq', 'parse with "…".parse(), display the query as written'],

@@ -30,10 +30,18 @@ type Row = readonly string[];
     </table>
 
     <div class="callout">
-      <strong>A rule for a broker.</strong> If the body is parsed anyway, use <code>matches</code>.
-      Otherwise, for up to about six selectors that do not use <code>..</code>, use
-      <code>matches_slice</code> on the bytes; for more, parse once and use <code>matches</code> for each.
+      <strong>A rule for a broker.</strong> If the body is parsed anyway, or about 1 KB or less, use
+      <code>matches</code>. Otherwise, when at most about six selectors apply and all of them
+      <code>prefers_raw()</code>, use <code>matches_slice</code> on the bytes for each; else parse once
+      and use <code>matches</code> for each.
     </div>
+    <app-code lang="rust" [code]="rule" />
+    <p>
+      <code>JsonPath::prefers_raw()</code>, computed when the query is compiled, is true when the query
+      has no descendant segment and no query from the root (<code>$</code>) inside a filter: those read
+      the text again and again. On 100&nbsp;KB, <code>{{ rootQuery }}</code> takes 73&nbsp;ms with
+      <code>matches_slice</code>, beyond the default step budget, against 0.54&nbsp;ms parsed.
+    </p>
 
     <h3>Measured</h3>
     <p>
@@ -91,6 +99,18 @@ rfc9535 = { version = "0.1", features = ["raw"] }`;
 // On the bytes of the message, without parsing it.
 if selector.matches_slice(body)? {
     deliver(message);
+}`;
+
+  protected readonly rootQuery = '$.items[?@.qty > $.total]';
+
+  protected readonly rule = `let parse = body_is_parsed
+    || body.len() <= 1024
+    || selectors.len() > 6
+    || !selectors.iter().all(JsonPath::prefers_raw);
+
+for selector in &selectors {
+    let selected = if parse { selector.matches(&value)? } else { selector.matches_slice(body)? };
+    // ...
 }`;
 
   protected readonly rules: Row[] = [

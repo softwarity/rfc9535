@@ -153,3 +153,51 @@ pub(crate) enum Pattern {
     /// cache per thread (a cloned `Regex` would get caches of its own).
     Compiled(Arc<Regex>),
 }
+
+impl Query {
+    /// Whether the query reads JSON text well: no descendant segment, and
+    /// no query from the root (`$`) inside a filter, which would read the
+    /// text again for each element.
+    #[cfg_attr(not(feature = "raw"), allow(dead_code))]
+    pub fn reads_text_well(&self, in_filter: bool) -> bool {
+        if in_filter && self.absolute {
+            return false;
+        }
+        self.segments.iter().all(|segment| {
+            !segment.descendant
+                && segment.selectors.iter().all(|s| match s {
+                    Selector::Filter(e) => e.reads_text_well(),
+                    _ => true,
+                })
+        })
+    }
+}
+
+impl Logical {
+    #[cfg_attr(not(feature = "raw"), allow(dead_code))]
+    fn reads_text_well(&self) -> bool {
+        match self {
+            Logical::Or(items) | Logical::And(items) => items.iter().all(Logical::reads_text_well),
+            Logical::Not(e) => e.reads_text_well(),
+            Logical::Compare(_, a, b) => a.reads_text_well() && b.reads_text_well(),
+            Logical::Exists(q) => q.reads_text_well(true),
+            Logical::Test(c) => c.reads_text_well(),
+        }
+    }
+}
+
+impl Operand {
+    fn reads_text_well(&self) -> bool {
+        match self {
+            Operand::Literal(_) => true,
+            Operand::Query(q) => q.reads_text_well(true),
+            Operand::Call(c) => c.reads_text_well(),
+        }
+    }
+}
+
+impl Call {
+    fn reads_text_well(&self) -> bool {
+        self.args.iter().all(Operand::reads_text_well)
+    }
+}

@@ -52,6 +52,7 @@ for node in path.query_located(&doc)? {
 | `JsonPath::query_located(&Value)` | The nodelist with normalized paths: `Vec<LocatedNode>`. |
 | `JsonPath::matches(&Value)` | `true` if the nodelist is not empty; stops at the first node. |
 | `JsonPath::matches_slice(&[u8])` | The same on JSON text, without parsing it (`raw` feature). |
+| `JsonPath::prefers_raw()` | Whether the query suits `matches_slice` (`raw` feature). |
 | `JsonPath::with_limits(Limits)` | The same compiled query with other evaluation limits. |
 | `JsonPath::is_singular()`, `source()` | Whether the query is a singular query; its text. |
 | `NormalizedPath` | `Display` as `$['a'][0]`, `elements()`, `get(&Value)`, `to_json_pointer()`. |
@@ -202,7 +203,10 @@ once: 1 selector 49 µs / 338 µs, 4 selectors 239 µs / 340 µs, 8 selectors
   again.
 - **Descendant segments (`..`), and filters that refer to the root (`$`)
   for each element**: `matches` on a parsed value. On text they read the
-  same bytes again and again, about 1.8 times slower.
+  same bytes again and again: descendants about 1.8 times slower, and
+  `$.items[?@.qty > $.total]` on 100 KB 73 ms against 0.54 ms, beyond the
+  default step budget. `JsonPath::prefers_raw()` tells, at compile time,
+  whether a query is free of both.
 - **Small messages (about 1 KB)**: either; the difference is a few
   microseconds.
 - **The selected values themselves, or their paths**: `query` and
@@ -210,6 +214,18 @@ once: 1 selector 49 µs / 338 µs, 4 selectors 239 µs / 340 µs, 8 selectors
 
 Reading the text costs a step per 64 bytes scanned, so a query may need
 more of its step budget with `matches_slice`.
+
+A rule for a selector, per message:
+
+```rust
+let parse = body_is_parsed
+    || body.len() <= 1024
+    || selectors.len() > 6
+    || !selectors.iter().all(JsonPath::prefers_raw);
+```
+
+then `matches` on the parsed value for each selector, or `matches_slice` on
+the bytes for each.
 
 ## Untrusted input
 
