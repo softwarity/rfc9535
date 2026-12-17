@@ -1,0 +1,344 @@
+//! JSONPath (RFC 9535) query engine over [`serde_json`].
+//!
+//! This crate implements [RFC 9535], *JSONPath: Query Expressions for JSON*,
+//! and only it: the name, wildcard, index, slice and filter selectors, child
+//! and descendant segments, comparison, logical and existence filter
+//! expressions, and the five function extensions `length`, `count`,
+//! `match`, `search` and `value` with their type rules. The patterns of
+//! `match` and `search` are I-Regexps ([RFC 9485]). It passes all 753 tests
+//! of the [JSONPath Compliance Test Suite].
+//!
+//! ```
+//! use rfc9535::JsonPath;
+//! use serde_json::json;
+//!
+//! // Compile once; the compiled query is cheap to clone and share.
+//! let path = JsonPath::compile("$.store.book[?@.price < 10].title")?;
+//!
+//! let doc = json!({"store": {"book": [
+//!     {"title": "Sayings of the Century", "price": 8.95},
+//!     {"title": "Sword of Honour", "price": 12.99}
+//! ]}});
+//! assert_eq!(path.query(&doc)?, [&json!("Sayings of the Century")]);
+//! assert!(path.matches(&doc)?);
+//!
+//! // With the normalized path of each node.
+//! let located = path.query_located(&doc)?;
+//! assert_eq!(located[0].path().to_string(), "$['store']['book'][0]['title']");
+//! # Ok::<(), rfc9535::Error>(())
+//! ```
+//!
+//! # Untrusted input
+//!
+//! Queries and documents may come from untrusted sources. Compiling never
+//! accepts an invalid query and reports the byte position of the problem;
+//! no query and no document makes this crate panic. [`Limits`] bound the
+//! length and nesting of a query, the size of its regular expressions, and
+//! for each evaluation the number of steps and the depth of the document
+//! reached, with defaults safe for a server. Regular expressions written in
+//! the query are compiled once, with the query.
+//!
+//! # Conformance notes
+//!
+//! - **Member order.** RFC 9535 leaves the order of an object's members
+//!   unspecified; it is the order of [`serde_json::Map`]: sorted by name, or
+//!   insertion order with the `preserve_order` feature of `serde_json`.
+//! - **Numbers** are compared by their mathematical value: integers
+//!   exactly, an integer and a double without rounding.
+//!   A number literal beyond the range of a double (`1e400`) is infinite.
+//! - **Invalid I-Regexp.** A pattern that is not an I-Regexp makes `match`
+//!   and `search` false, as RFC 9535 §2.4.6 and §2.4.7 require; so does a
+//!   pattern whose compiled program exceeds [`Limits::max_regex_size`], or
+//!   that nests more than 250 groups.
+//!
+//! [RFC 9535]: https://www.rfc-editor.org/rfc/rfc9535
+//! [RFC 9485]: https://www.rfc-editor.org/rfc/rfc9485
+//! [JSONPath Compliance Test Suite]: https://github.com/jsonpath-standard/jsonpath-compliance-test-suite
+
+#![forbid(unsafe_code)]
+
+mod ast;
+mod error;
+mod eval;
+mod iregexp;
+mod limits;
+mod num;
+mod parser;
+mod path;
+
+use core::fmt;
+use core::str::FromStr;
+use std::sync::Arc;
+
+use serde_json::Value;
+
+pub use crate::error::{Error, ErrorKind};
+pub use crate::limits::Limits;
+pub use crate::path::{LocatedNode, NormalizedPath, PathElement};
+pub use serde_json;
+
+use crate::ast::Query;
+use crate::eval::Eval;
+
+struct Inner {
+    source: Box<str>,
+    query: Query,
+}
+
+/// A compiled JSONPath query.
+///
+/// Compilation parses the query and checks that it is well-typed, so that it
+/// can then be evaluated any number of times. `JsonPath` is
+/// `Send + Sync`, and cloning it only bumps a reference count.
+///
+/// ```
+/// use rfc9535::JsonPath;
+/// use serde_json::json;
+///
+/// let path = JsonPath::compile("$..author")?;
+/// let doc = json!({"book": [{"author": "Nigel Rees"}, {"author": "Evelyn Waugh"}]});
+/// assert_eq!(path.query(&doc)?.len(), 2);
+///
+/// // Share it between threads.
+/// let shared = path.clone();
+/// let count = std::thread::spawn(move || shared.query(&doc).map(|n| n.len()))
+///     .join()
+///     .unwrap()?;
+/// assert_eq!(count, 2);
+/// # Ok::<(), rfc9535::Error>(())
+/// ```
+#[derive(Clone)]
+pub struct JsonPath {
+    inner: Arc<Inner>,
+    limits: Limits,
+}
+
+impl JsonPath {
+    /// Compiles a query with the default [`Limits`].
+    ///
+    /// # Errors
+    ///
+    /// An [`Error`] with the byte position of the problem if the query is
+    /// not valid RFC 9535 JSONPath ([`ErrorKind::Syntax`]), calls an unknown
+    /// function ([`ErrorKind::UnknownFunction`]) or a function with the
+    /// wrong number of arguments ([`ErrorKind::ArgumentCount`]), is not
+    /// well-typed ([`ErrorKind::Type`]), or exceeds the limits on its length
+    /// ([`ErrorKind::TooLong`]) or its nesting ([`ErrorKind::TooDeep`]).
+    ///
+    /// ```
+    /// # use rfc9535::{ErrorKind, JsonPath};
+    /// assert!(JsonPath::compile("$.a[?@.b == 'c']").is_ok());
+    /// let err = JsonPath::compile("$.a[?@.b == ]").unwrap_err();
+    /// assert_eq!((err.kind(), err.position()), (ErrorKind::Syntax, Some(12)));
+    /// // Only a singular query can be compared.
+    /// assert_eq!(JsonPath::compile("$[?@..b == 1]").unwrap_err().kind(), ErrorKind::Type);
+    /// ```
+    pub fn compile(query: &str) -> Result<JsonPath, Error> {
+        Self::compile_with(query, Limits::default())
+    }
+
+    /// Compiles a query with the given [`Limits`], which its evaluations
+    /// then apply.
+    ///
+    /// # Errors
+    ///
+    /// As [`compile`](Self::compile).
+    ///
+    /// ```
+    /// # use rfc9535::{ErrorKind, JsonPath, Limits};
+    /// let limits = Limits::default().with_max_nesting(1);
+    /// let err = JsonPath::compile_with("$[?@[?@.a]]", limits).unwrap_err();
+    /// assert_eq!(err.kind(), ErrorKind::TooDeep);
+    /// ```
+    pub fn compile_with(query: &str, limits: Limits) -> Result<JsonPath, Error> {
+        let parsed = parser::parse(query, &limits)?;
+        Ok(JsonPath {
+            inner: Arc::new(Inner {
+                source: query.into(),
+                query: parsed,
+            }),
+            limits,
+        })
+    }
+
+    /// The same query, evaluated with other limits; compilation limits no
+    /// longer matter.
+    ///
+    /// ```
+    /// # use rfc9535::{ErrorKind, JsonPath, Limits};
+    /// # use serde_json::json;
+    /// let path = JsonPath::compile("$.*")?;
+    /// let strict = path.with_limits(Limits::default().with_max_steps(1));
+    /// assert_eq!(path.query(&json!([1, 2]))?.len(), 2);
+    /// assert_eq!(strict.query(&json!([1, 2])).unwrap_err().kind(), ErrorKind::LimitExceeded);
+    /// # Ok::<(), rfc9535::Error>(())
+    /// ```
+    #[must_use]
+    pub fn with_limits(&self, limits: Limits) -> JsonPath {
+        JsonPath {
+            inner: Arc::clone(&self.inner),
+            limits,
+        }
+    }
+
+    /// The limits applied to evaluations.
+    ///
+    /// ```
+    /// # use rfc9535::{JsonPath, Limits};
+    /// assert_eq!(JsonPath::compile("$")?.limits(), Limits::default());
+    /// # Ok::<(), rfc9535::Error>(())
+    /// ```
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    /// The query text this was compiled from.
+    ///
+    /// ```
+    /// # use rfc9535::JsonPath;
+    /// assert_eq!(JsonPath::compile("$.a")?.source(), "$.a");
+    /// # Ok::<(), rfc9535::Error>(())
+    /// ```
+    pub fn source(&self) -> &str {
+        &self.inner.source
+    }
+
+    /// True if the query is a singular query (RFC 9535 §2.3.5.1): names and
+    /// indices only, so that it selects at most one node.
+    ///
+    /// ```
+    /// # use rfc9535::JsonPath;
+    /// assert!(JsonPath::compile("$.a[0]['b']")?.is_singular());
+    /// assert!(!JsonPath::compile("$.a[*]")?.is_singular());
+    /// # Ok::<(), rfc9535::Error>(())
+    /// ```
+    pub fn is_singular(&self) -> bool {
+        self.inner.query.singular
+    }
+
+    /// The values of the nodes the query selects from `doc`: its nodelist,
+    /// in order, duplicates included.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::LimitExceeded`] when the evaluation needs more steps
+    /// than [`Limits::max_steps`], [`ErrorKind::DocumentTooDeep`] when it
+    /// reaches a node deeper than [`Limits::max_depth`].
+    ///
+    /// ```
+    /// # use rfc9535::JsonPath;
+    /// # use serde_json::json;
+    /// let doc = json!({"a": [1, 2, 3, 4, 5]});
+    /// let odd = JsonPath::compile("$.a[::2]")?.query(&doc)?;
+    /// assert_eq!(odd, [&json!(1), &json!(3), &json!(5)]);
+    /// # Ok::<(), rfc9535::Error>(())
+    /// ```
+    pub fn query<'v>(&self, doc: &'v Value) -> Result<Vec<&'v Value>, Error> {
+        let mut eval = Eval::new(doc, self.limits, false);
+        let root = eval.root();
+        let nodes = eval.nodes(&self.inner.query, root, usize::MAX)?;
+        Ok(nodes.into_iter().map(|n| n.value).collect())
+    }
+
+    /// The nodes the query selects from `doc`, each with its normalized
+    /// path (RFC 9535 §2.7), in the order of the nodelist.
+    ///
+    /// # Errors
+    ///
+    /// As [`query`](Self::query).
+    ///
+    /// ```
+    /// # use rfc9535::JsonPath;
+    /// # use serde_json::json;
+    /// let doc = json!({"a": {"b'c": [true]}});
+    /// let paths: Vec<String> = JsonPath::compile("$..[0]")?
+    ///     .query_located(&doc)?
+    ///     .iter()
+    ///     .map(|n| n.path().to_string())
+    ///     .collect();
+    /// assert_eq!(paths, [r"$['a']['b\'c'][0]"]);
+    /// # Ok::<(), rfc9535::Error>(())
+    /// ```
+    pub fn query_located<'v>(&self, doc: &'v Value) -> Result<Vec<LocatedNode<'v>>, Error> {
+        let mut eval = Eval::new(doc, self.limits, true);
+        let root = eval.root();
+        let nodes = eval.nodes(&self.inner.query, root, usize::MAX)?;
+        Ok(eval.located(nodes))
+    }
+
+    /// True if the query selects at least one node from `doc`: the selector
+    /// use case. The evaluation stops at the first node found.
+    ///
+    /// # Errors
+    ///
+    /// As [`query`](Self::query).
+    ///
+    /// ```
+    /// # use rfc9535::JsonPath;
+    /// # use serde_json::json;
+    /// let selector = JsonPath::compile("$.headers[?@.name == 'priority' && @.value > 5]")?;
+    /// let message = json!({"headers": [{"name": "priority", "value": 7}]});
+    /// assert!(selector.matches(&message)?);
+    /// assert!(!selector.matches(&json!({"headers": []}))?);
+    /// # Ok::<(), rfc9535::Error>(())
+    /// ```
+    pub fn matches(&self, doc: &Value) -> Result<bool, Error> {
+        let mut eval = Eval::new(doc, self.limits, false);
+        let root = eval.root();
+        Ok(!eval.nodes(&self.inner.query, root, 1)?.is_empty())
+    }
+}
+
+impl fmt::Debug for JsonPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("JsonPath").field(&self.inner.source).finish()
+    }
+}
+
+impl fmt::Display for JsonPath {
+    /// The query as written.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.inner.source)
+    }
+}
+
+impl PartialEq for JsonPath {
+    /// Two queries are equal if they are written the same and have the
+    /// same limits.
+    fn eq(&self, other: &Self) -> bool {
+        self.inner.source == other.inner.source && self.limits == other.limits
+    }
+}
+
+impl Eq for JsonPath {}
+
+impl FromStr for JsonPath {
+    type Err = Error;
+
+    /// As [`JsonPath::compile`].
+    ///
+    /// ```
+    /// # use rfc9535::JsonPath;
+    /// let path: JsonPath = "$.a".parse()?;
+    /// assert_eq!(path.source(), "$.a");
+    /// # Ok::<(), rfc9535::Error>(())
+    /// ```
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        JsonPath::compile(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_send_sync_clone<T: Send + Sync + Clone + 'static>() {}
+
+    #[test]
+    fn is_send_sync_clone() {
+        assert_send_sync_clone::<JsonPath>();
+        assert_send_sync_clone::<Error>();
+        assert_send_sync_clone::<Limits>();
+        assert_send_sync_clone::<NormalizedPath>();
+    }
+}

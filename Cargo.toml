@@ -1,0 +1,40 @@
+[package]
+name = "rfc9535"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "JSONPath (RFC 9535) query engine: the whole standard, compiled once, bounded on untrusted input, over serde_json"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/softwarity/rfc9535"
+homepage = "https://softwarity.github.io/rfc9535/"
+documentation = "https://docs.rs/rfc9535"
+readme = "README.md"
+keywords = ["jsonpath", "rfc9535", "json", "query", "serde_json"]
+categories = ["parser-implementations", "data-structures"]
+exclude = ["/.github", "/.gitmodules", "/docs", "/fuzz", "/tests", "clippy.toml"]
+
+[dependencies]
+serde_json = "1.0.157"
+# I-Regexp (RFC 9485) patterns of match() and search(). Only what they need:
+# no perf-literal, hence no aho-corasick, and of the Unicode tables only the
+# general categories that \p{..} names.
+regex = { version = "1.13.2", default-features = false, features = [
+    "std",
+    "unicode-gencat",
+    "perf-cache",
+    "perf-dfa",
+    "perf-onepass",
+    "perf-backtrack",
+    "perf-inline",
+] }
+
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
