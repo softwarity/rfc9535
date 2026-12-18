@@ -1,6 +1,6 @@
 [package]
 name = "rfc9535"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.88"
 description = "JSONPath (RFC 9535) query engine: the whole standard, compiled once, bounded on untrusted input, over serde_json"

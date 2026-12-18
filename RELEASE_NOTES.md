@@ -2,6 +2,10 @@
 
 ## NEXT RELEASE
 
+---
+
+## 0.1.2
+
 ### Performance
 
 - `matches_slice` skips strings much faster: past their first 16 bytes,
