@@ -2,6 +2,8 @@
 
 ## NEXT RELEASE
 
+Maintenance release: no change in the crate. It is now published by the run that tested the code, once the release is approved.
+
 ---
 
 ## 0.1.2
