@@ -31,9 +31,11 @@ cargo +nightly fuzz run compile_query -- -max_total_time=300
 
 ## Maintainers: releases
 
-Releases are made by `.github/workflows/release.yml`, run by hand from the
-**Actions** tab (**Release → Run workflow**, then pick `patch`, `minor` or
-`major`). It runs the tests, then
+Every green run of `.github/workflows/ci.yml` on `main` ends on the job
+**Release (approve to publish)**. Approve it (**Review deployments**) to
+release the tested commit: an empty comment is a `patch`, otherwise write
+`minor` or `major`. A commit whose message contains `[skip release]` offers
+no release. The job uses
 [`softwarity/release-flow`](https://github.com/softwarity/release-flow):
 
 1. the next version is computed from the highest `vX.Y.Z` tag and written
@@ -41,7 +43,7 @@ Releases are made by `.github/workflows/release.yml`, run by hand from the
 2. the `## NEXT RELEASE` section of `RELEASE_NOTES.md` becomes the
    version's section, and a fresh `## NEXT RELEASE` is opened;
 3. the release commit and the tag are made on the runner, the crate is
-   published to crates.io (skipped if that version is already there), and
+   published to crates.io, and
    only then are the commit and the tag pushed and the GitHub Release
    created. A refused publish leaves nothing behind.
 
@@ -51,7 +53,7 @@ Write the notes of each change under `## NEXT RELEASE` in
 crates.io receives the crate through
 [Trusted Publishing](https://crates.io/docs/trusted-publishing): the
 workflow uses no stored crates.io token. Nothing is compiled in the job
-that holds the PAT and the publishing permission: the tests and the
+that holds the push and publishing permissions: the tests and the
 packaging check run in a job without secrets, and the crate is published
 with `--no-verify`. Every action is pinned by commit; Dependabot keeps the
 pins current.
@@ -60,12 +62,12 @@ pins current.
 
 1. On crates.io, in the crate's **Settings → Trusted Publishing**, add a
    GitHub publisher: owner `softwarity`, repository `rfc9535`, workflow
-   `release.yml`, environment `release`. (Version 0.1.0 was published by
+   `ci.yml`, environment `release`. (Version 0.1.0 was published by
    hand: Trusted Publishing can only be configured on a crate that exists.)
 2. On crates.io, in the crate's settings, enable **Trusted Publishing
    only**, so that no API token can publish the crate any more.
 3. On GitHub, in **Settings → Environments**, create the `release`
    environment, restrict it to the `main` branch, and add a required
    reviewer so that every publication is approved.
-4. The organization secret `PAT_TOKEN` must be available to the repository:
-   the workflow pushes the release commit and the tag with it.
+4. The release App of the organization pushes the release commit and the
+   tag; a ruleset lets nothing else create a `v*` tag.
