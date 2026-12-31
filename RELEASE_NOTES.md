@@ -2,6 +2,8 @@
 
 ## NEXT RELEASE
 
+Maintenance release: no change in the crate, only in its CI and its site.
+
 ---
 
 ## 0.1.3
